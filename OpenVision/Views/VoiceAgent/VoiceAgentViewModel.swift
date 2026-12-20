@@ -9,6 +9,7 @@
 
 import SwiftUI
 import Speech
+import AVFoundation
 
 @MainActor
 final class VoiceAgentViewModel: ObservableObject {
@@ -84,6 +85,8 @@ final class VoiceAgentViewModel: ObservableObject {
 
     /// Frame counter for logging
     private var videoFrameCount: Int = 0
+    /// Observes Bluetooth HFP headphone/glasses connect & disconnect events while visible.
+    private var audioRouteObserver: NSObjectProtocol?
 
     // MARK: - Agent State
 
@@ -127,6 +130,7 @@ final class VoiceAgentViewModel: ObservableObject {
         setupVoiceCommandService()
         setupGlassesCallbacks()
         setupMeetingNotesCallbacks()
+        startObservingAudioRouteChanges()
         preloadLocalModelIfNeeded()
         // Resume wake-word listening when returning to this screen. onDisappear stops it
         // (e.g. when navigating to Settings), and the one-time .task doesn't re-run on return —
@@ -137,7 +141,33 @@ final class VoiceAgentViewModel: ObservableObject {
     }
 
     func onDisappear() {
+        stopObservingAudioRouteChanges()
         voiceCommandService.stopListening()
+    }
+
+    private func startObservingAudioRouteChanges() {
+        guard audioRouteObserver == nil else { return }
+        audioRouteObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            let rawReason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt) ?? 0
+            let reason = AVAudioSession.RouteChangeReason(rawValue: rawReason)
+            guard reason == .newDeviceAvailable || reason == .oldDeviceUnavailable else { return }
+            Task { @MainActor [weak self] in
+                guard let self, !self.isLiveVideoMode, !self.meetingNotes.isActive else { return }
+                print("[VoiceAgent] Bluetooth/audio route changed (\(rawReason)) — re-applying preferred route")
+                self.configureAudioForGlasses()
+            }
+        }
+    }
+
+    private func stopObservingAudioRouteChanges() {
+        if let obs = audioRouteObserver {
+            NotificationCenter.default.removeObserver(obs)
+            audioRouteObserver = nil
+        }
     }
 
     // MARK: - Observed state changes (forwarded from the view's onChange hooks)
@@ -398,7 +428,7 @@ final class VoiceAgentViewModel: ObservableObject {
         // Bluetooth link, so the SCO audio channel can't be serviced. configureForGlasses() can
         // still "succeed" in that state, but the mic is deaf — commands are never transcribed
         // (seen when recording starts the stream before a wake-word session). Phone mic instead.
-        if settingsManager.settings.preferGlassesMic, glassesManager.isRegistered,
+        if settingsManager.settings.preferGlassesMic,
            !glassesManager.isStreaming,
            (try? AudioSessionManager.shared.configureForGlasses()) == true {
             return true
@@ -416,7 +446,7 @@ final class VoiceAgentViewModel: ObservableObject {
         // link, which the glasses render as a "Bluetooth connecting/closing" blip — heard on every
         // wake after the first (the route stays on HFP between sessions, so the re-config is pure
         // churn). Skipping it keeps SCO stable, so the wake chime plays cleanly each time.
-        if settingsManager.settings.preferGlassesMic, glassesManager.isRegistered,
+        if settingsManager.settings.preferGlassesMic,
            !glassesManager.isStreaming,   // HFP is deaf while the camera streams — reconfigure to phone
            AudioSessionManager.shared.isBluetoothHFPActive, voiceCommandService.isListening {
             return
@@ -936,11 +966,12 @@ final class VoiceAgentViewModel: ObservableObject {
         // Matched on WORDS, not substrings: `.contains("stop")` treated "what's on the desktop"
         // as a stop command and killed the session mid-question.
         let commandWords = Set(lowerCommand.split(whereSeparator: { !$0.isLetter }).map(String.init))
-        let stopSingleWords: Set<String> = ["stop", "quiet", "silence", "enough"]
+        let stopSingleWords: Set<String> = ["stop", "quiet", "silence", "enough", "dur", "sus", "iptal", "yeter", "sessiz"]
         let stopPhrases = ["be quiet", "shut up", "ok stop", "okay stop", "stop talking", "stop it"]
         let isStopCommand = (!commandWords.isDisjoint(with: stopSingleWords)
                              || stopPhrases.contains { lowerCommand.contains($0) })
                              && !lowerCommand.contains("video") && !lowerCommand.contains("stream")
+                             && !lowerCommand.contains("canlı") && !lowerCommand.contains("canli")
 
         if isStopCommand {
             // In live video mode, "stop" means SHUT UP, not "tear down my camera session" —
@@ -964,7 +995,8 @@ final class VoiceAgentViewModel: ObservableObject {
 
         // Check for live video mode commands
         let startLiveKeywords = ["start video stream", "start live video", "start video", "start streaming",
-                                 "enable video", "live mode", "go live", "video mode"]
+                                 "enable video", "live mode", "go live", "video mode",
+                                 "canlı mod", "canli mod", "canlı konuş", "canli konus", "live mod"]
 
         let isStartLiveCommand = startLiveKeywords.contains { lowerCommand.contains($0) }
         // Fuzzy stop match: any "video"/"stream" phrase with a stop-like word. Tolerates Apple STT
@@ -1165,15 +1197,14 @@ final class VoiceAgentViewModel: ObservableObject {
             return
         }
 
-        guard glassesManager.isRegistered else {
-            ttsService.speak("Please connect your glasses first")
-            return
-        }
-
         // Fully on-device live video: with SmolVLM2 loaded as the local backend, keep the glasses
         // camera streaming and answer each spoken question against the latest frame. No cloud,
         // no WebSocket — Apple STT keeps listening and the reply is spoken via the selected TTS.
         if settingsManager.settings.aiBackend == .localGemma && GemmaLocalService.shared.visionReady {
+            guard glassesManager.isRegistered else {
+                ttsService.speak("Please connect your glasses first")
+                return
+            }
             await startLocalLiveVideoMode()
             return
         }
@@ -1186,7 +1217,7 @@ final class VoiceAgentViewModel: ObservableObject {
         }
         activeLiveService = service
 
-        print("[VoiceAgent] Starting live video mode via \(label)...")
+        print("[VoiceAgent] Starting live mode via \(label)...")
 
         // Stop VoiceCommandService - the live backend will handle audio directly
         voiceCommandService.stopListening()
@@ -1200,9 +1231,14 @@ final class VoiceAgentViewModel: ObservableObject {
         audioCapture.targetSampleRate = Double(service.inputSampleRate)
         audioPlayback.inputSampleRate = Double(service.outputSampleRate)
 
-        // Start glasses streaming
-        if !glassesManager.isStreaming {
-            await glassesManager.startStreaming()
+        // Start glasses camera streaming when DAT is registered; otherwise attach Bluetooth HFP
+        // audio directly so OpenAI Realtime / Gemini Live work hands-free over Bluetooth audio.
+        if glassesManager.isRegistered {
+            if !glassesManager.isStreaming {
+                await glassesManager.startStreaming()
+            }
+        } else {
+            applyPreferredAudioRoute()
         }
 
         // Connect to the live backend
@@ -2009,7 +2045,7 @@ final class VoiceAgentViewModel: ObservableObject {
     /// The mic chosen in Settings → Voice → Meeting Notes. The glasses mic is deaf while the
     /// camera streams, so that case uses the phone.
     private func applyMeetingAudioRoute() {
-        if settingsManager.settings.meetingMicSource == .glasses, glassesManager.isRegistered,
+        if settingsManager.settings.meetingMicSource == .glasses,
            !glassesManager.isStreaming,
            (try? AudioSessionManager.shared.configureForGlasses()) == true {
             NSLog("[Meeting] using the glasses mic")
