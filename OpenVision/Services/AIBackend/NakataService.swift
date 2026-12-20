@@ -29,6 +29,11 @@ final class NakataService: ObservableObject {
     }
 
     func sendMessage(_ text: String, imageData: Data? = nil) async throws {
+        let spoken = try await generateReply(text, imageData: imageData)
+        onAgentMessage?(spoken)
+    }
+
+    func generateReply(_ text: String, imageData: Data? = nil) async throws -> String {
         guard settings.isNakataConfigured, let root = Self.normalizedBaseURL(from: settings.nakataServerURL) else {
             throw BackendError.notConfigured("Nakata Gateway")
         }
@@ -50,7 +55,7 @@ final class NakataService: ObservableObject {
         let reply = try Self.decodeReply(data, status: status)
         let spoken = ChatGPTSubscription.capForSpeech(reply)
         ConversationContext.shared.record(user: text, assistant: spoken)
-        onAgentMessage?(spoken)
+        return spoken
     }
 
     // MARK: - Wire format

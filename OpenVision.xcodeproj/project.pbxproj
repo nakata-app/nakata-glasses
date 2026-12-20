@@ -67,6 +67,7 @@
 		67FDB8417ED64F0FF8B576F5 /* HuggingFace in Frameworks */ = {isa = PBXBuildFile; productRef = CCBF8A11015C4FD6F78FF103 /* HuggingFace */; };
 		6878487E101CAC3A8BF651E9 /* AnimatedBackground.swift in Sources */ = {isa = PBXBuildFile; fileRef = 41F6DCD4CB868C1A5711F96D /* AnimatedBackground.swift */; };
 		6C065C29CC13488E67A70363 /* SoundService.swift in Sources */ = {isa = PBXBuildFile; fileRef = CE2B8AE1E195B62D980BEA66 /* SoundService.swift */; };
+		6CB70A43DAF8BEAB8FE4D6CA /* NakataMacTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = 41FD0491F719D28C36252B89 /* NakataMacTool.swift */; };
 		6E678BA570E5148EE9D9B4FE /* MLXLMCommon in Frameworks */ = {isa = PBXBuildFile; productRef = 6ADFD2818BFD4713F6BDA7F7 /* MLXLMCommon */; };
 		6F8F4FD14445FC3FE1A771D2 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 2410F1B11CD5A7070F3E7590 /* Assets.xcassets */; };
 		738FE89FA077FF411C6A61E6 /* MetricsSink.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6DF86D1FC1522C82B8B5EE16 /* MetricsSink.swift */; };
@@ -194,6 +195,7 @@
 		3DE51DA812A9394A5064F60E /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		3F493AF6245D9E07644D42A8 /* ClaudeSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeSettingsView.swift; sourceTree = "<group>"; };
 		41F6DCD4CB868C1A5711F96D /* AnimatedBackground.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnimatedBackground.swift; sourceTree = "<group>"; };
+		41FD0491F719D28C36252B89 /* NakataMacTool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NakataMacTool.swift; sourceTree = "<group>"; };
 		422747099A4406E793760E57 /* OpenAIRealtimeService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenAIRealtimeService.swift; sourceTree = "<group>"; };
 		44D24962AB43639AF3B59662 /* WebSearchService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebSearchService.swift; sourceTree = "<group>"; };
 		45142B60B3D9295D07A3107F /* PomodoroTool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PomodoroTool.swift; sourceTree = "<group>"; };
@@ -666,6 +668,7 @@
 				F45F55A97C67CC055B44A349 /* ClipboardTool.swift */,
 				386A275ADCDB662B19D8E36F /* ContextualNoteTool.swift */,
 				F3F5F5A8639AA59677E878FB /* MeetingsTool.swift */,
+				41FD0491F719D28C36252B89 /* NakataMacTool.swift */,
 				DA6DC62CBCB893C9A9922686 /* NativeTool.swift */,
 				392E993CFE4CF74C349B9CD9 /* NativeToolSupport.swift */,
 				4831CE885B0320D9CAD71736 /* NotificationForegroundPresenter.swift */,
@@ -1019,6 +1022,7 @@
 				4311DE5A0DB995611DB30A1A /* MetricsCollector+Configuration.swift in Sources */,
 				BFFCBC7433DD8C3C4423B343 /* MetricsCollector.swift in Sources */,
 				738FE89FA077FF411C6A61E6 /* MetricsSink.swift in Sources */,
+				6CB70A43DAF8BEAB8FE4D6CA /* NakataMacTool.swift in Sources */,
 				604620579DCBE8C6D6B4AAF9 /* NakataService.swift in Sources */,
 				9BEC84A061777F5D0DC2D704 /* NakataSettingsView.swift in Sources */,
 				5652332DECCFA2D845F25A8C /* NativeTool.swift in Sources */,

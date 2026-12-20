@@ -58,8 +58,8 @@ enum Constants {
         /// The base URL's https:// scheme is rewritten to wss:// at connect time.
         static let websocketPath = "/realtime"
 
-        /// Realtime model id (GA). Override in settings for a pinned snapshot.
-        static let modelName = "gpt-realtime-2.1"
+        /// Realtime model id (vocal-cord synthesizer + VAD ear; thinking runs on Frontier Brain).
+        static let modelName = "gpt-realtime-2.1-mini"
 
         /// Default realtime voice.
         static let voice = "marin"

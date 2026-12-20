@@ -361,10 +361,9 @@ final class VoiceAgentViewModel: ObservableObject {
             return
         }
 
-        // Direct GPT Live mode: when OpenAI has an API key and Direct Live Voice is enabled,
-        // launch zero-lag Realtime WebSocket voice (+ camera if paired) instead of Apple STT + TTS.
-        if settingsManager.settings.aiBackend == .openAI,
-           settingsManager.settings.isOpenAIAPIAvailable,
+        // Direct GPT Live mode: when OpenAI Realtime voice has an API key and Direct Live Voice is
+        // enabled, launch zero-lag Realtime voice I/O backed by the user's selected Frontier Brain.
+        if settingsManager.settings.isOpenAIAPIAvailable,
            settingsManager.settings.openAILiveByDefault {
             Task { await startLiveVideoMode() }
             return
@@ -1363,14 +1362,17 @@ final class VoiceAgentViewModel: ObservableObject {
     /// A ChatGPT subscription can't drive Realtime, so it falls through to Gemini.
     private func resolveLiveService() -> (service: any LiveVideoService, label: String)? {
         let settings = settingsManager.settings
+        if settings.openAILiveByDefault && settings.isOpenAIAPIAvailable {
+            return (openAIRealtime, "Nakata Live")
+        }
         if settings.aiBackend == .openAI && settings.isOpenAIAPIAvailable {
-            return (openAIRealtime, "OpenAI Realtime")
+            return (openAIRealtime, "Nakata Live")
         }
         if settings.isGeminiConfigured {
             return (geminiLive, "Gemini Live")
         }
         if settings.isOpenAIAPIAvailable {
-            return (openAIRealtime, "OpenAI Realtime")
+            return (openAIRealtime, "Nakata Live")
         }
         return nil
     }
@@ -1829,6 +1831,11 @@ final class VoiceAgentViewModel: ObservableObject {
         // Audio from the model → playback
         service.onAudioReceived = { [weak self] data in
             self?.audioPlayback.playAudio(data: data)
+        }
+
+        // Instant barge-in: stop queued audio immediately when user starts speaking
+        service.onInterrupted = { [weak self] in
+            self?.audioPlayback.stop()
         }
 
         // Transcription updates - also check for stop commands

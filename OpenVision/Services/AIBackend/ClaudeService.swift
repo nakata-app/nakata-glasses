@@ -29,6 +29,11 @@ final class ClaudeService: ObservableObject {
     }
 
     func sendMessage(_ text: String, imageData: Data? = nil) async throws {
+        let spoken = try await generateReply(text, imageData: imageData)
+        onAgentMessage?(spoken)
+    }
+
+    func generateReply(_ text: String, imageData: Data? = nil) async throws -> String {
         guard settings.isClaudeConfigured, let root = BackendURL.root(from: settings.claudeBaseURL) else {
             throw BackendError.notConfigured("Claude")
         }
@@ -51,7 +56,7 @@ final class ClaudeService: ObservableObject {
                                   tools: Self.anthropicTools(from: CloudChat.toolSpecs()))
         let spoken = ChatGPTSubscription.capForSpeech(reply)
         ConversationContext.shared.record(user: text, assistant: spoken)
-        onAgentMessage?(spoken)
+        return spoken
     }
 
     /// One-off text generation (meeting summaries): no history, tools or camera.

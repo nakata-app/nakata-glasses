@@ -221,8 +221,8 @@ struct AppSettings: Codable, Equatable {
     /// Voice for the OpenAI speech engine (needs an API key; the subscription doesn't cover speech).
     var openAITTSVoice: String = CloudTTSService.openAIDefaultVoice
 
-    /// Realtime model id used for live audio + video mode (flagship gpt-realtime-2.1 for accurate Turkish hearing & tone).
-    var openAIRealtimeModel: String = "gpt-realtime-2.1"
+    /// Realtime vocal-cord + VAD model id (thinking runs on Frontier Brain: gpt-6.3-astra / Neon / Nakata).
+    var openAIRealtimeModel: String = "gpt-realtime-2.1-mini"
 
     /// Voice used by the OpenAI Realtime backend.
     var openAIRealtimeVoice: String = "marin"

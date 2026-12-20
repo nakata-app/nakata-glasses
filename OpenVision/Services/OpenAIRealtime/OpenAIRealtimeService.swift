@@ -1,12 +1,22 @@
 // OpenVision - OpenAIRealtimeService.swift
-// WebSocket client for the OpenAI Realtime API (GA gpt-realtime) with live audio + video.
+// Decoupled Realtime Voice I/O + Frontier Brain service for Nakata Glasses.
 //
-// Mirrors GeminiLiveService: bidirectional 24 kHz PCM16 audio over a WebSocket, plus glasses
-// camera frames pushed as image messages into the conversation. Server-side VAD handles
-// turn-taking, so we just stream mic audio up and play the model's audio deltas back.
+// Why decoupled:
+// Monolithic speech-to-speech realtime models (`gpt-realtime-*`) have great 24 kHz vocal cords
+// (`marin`) and instant server-VAD barge-in, but shallow reasoning that babbles in Turkish and
+// cannot reliably orchestrate Mac/PC + phone tools.
 //
-// Both this service and GeminiLiveService conform to `LiveVideoService` so VoiceAgentView can
-// drive either one through the same code path depending on the selected backend.
+// Here we set `turn_detection.create_response = false` so the Realtime socket NEVER invents its own
+// answers:
+//   1. Ear: 24 kHz PCM16 upload + `near_field` Bluetooth mic noise reduction + `gpt-4o-transcribe`
+//      pinned to the user's language (`tr`/`en`) + server-VAD barge-in (`interrupt_response: true`).
+//   2. Brain: Every completed user transcript (+ latest camera frame) goes to the user's real
+//      Frontier Brain (`gpt-6.3-astra` with `reasoning_effort: low` + `nakata_mac` PC/Spotify/
+//      WhatsApp/iMessage control + iPhone tools + `web_search`, or OAuth ChatGPT Subscription /
+//      OAuth Gemini 4 Neon / Claude / Nakata Gateway).
+//   3. Mouth: The clean answer is spoken verbatim via `response.create` with `conversation: "none"`
+//      on cheap `gpt-realtime-2.1-mini` (`marin` voice) — zero history token accumulation and zero
+//      dumb realtime babble.
 
 import Foundation
 import AVFoundation
@@ -20,6 +30,7 @@ protocol LiveVideoService: AnyObject {
     var onOutputTranscription: ((String) -> Void)? { get set }
     var onTurnComplete: (() -> Void)? { get set }
     var onDisconnected: (() -> Void)? { get set }
+    var onInterrupted: (() -> Void)? { get set }
 
     /// Sample rate (Hz) this backend expects for uploaded mic audio (PCM16 mono).
     var inputSampleRate: Int { get }
@@ -33,11 +44,13 @@ protocol LiveVideoService: AnyObject {
     func sendVideoFrame(imageData: Data)
 }
 
-/// OpenAI Realtime WebSocket Service
-///
-/// Connects to `wss://<host>/realtime` for real-time voice + vision. The user's OpenAI API key
-/// (already configured for the chat backend) is reused; the Realtime endpoint is derived from
-/// `openAIBaseURL`, so OpenAI-compatible gateways that expose /realtime work too.
+extension LiveVideoService {
+    var onInterrupted: (() -> Void)? {
+        get { nil }
+        set {}
+    }
+}
+
 @MainActor
 final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
     // MARK: - Singleton
@@ -57,7 +70,7 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
     private var apiKey: String { settings.openAIAPIKey }
 
     private var videoFPS: Int {
-        max(1, settings.geminiVideoFPS)   // reuse the shared "live video fps" preference
+        max(1, settings.geminiVideoFPS)
     }
 
     let inputSampleRate = Constants.OpenAIRealtime.inputSampleRate
@@ -70,19 +83,25 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
     var onOutputTranscription: ((String) -> Void)?
     var onTurnComplete: (() -> Void)?
     var onDisconnected: (() -> Void)?
+    var onInterrupted: (() -> Void)?
     var onConnectionStateChanged: ((AIConnectionState) -> Void)?
 
-    // MARK: - WebSocket
+    // MARK: - WebSocket & Frontier Brain State
 
     private var webSocket: URLSessionWebSocketTask?
     private var urlSession: URLSession?
     private var receiveTask: Task<Void, Never>?
+    private var brainTask: Task<Void, Never>?
+    private var brainTurnGeneration: Int = 0
+    private var isSpeakingProgressCue: Bool = false
     private var isSessionReady: Bool = false
     private var inputTranscriptionDeltas: [String: String] = [:]
 
-    // MARK: - Video Throttling
+    // MARK: - Video Frame Cache (passed directly to Frontier Brain)
 
     private var lastFrameTime: Date = .distantPast
+    private var latestVideoFrame: Data?
+    private var latestVideoFrameAt: Date = .distantPast
     private var frameInterval: TimeInterval { 1.0 / Double(videoFPS) }
 
     // MARK: - Initialization
@@ -117,7 +136,6 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
 
             startReceiving()
 
-            // Wait for the socket to come up.
             var running = false
             for _ in 0..<15 {
                 if webSocket?.state == .running { running = true; break }
@@ -125,8 +143,6 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
             }
             guard running else { throw AIBackendError.connectionTimeout }
 
-            // The server sends `session.created`; once we see it we push our session config and
-            // mark the session ready (isSessionReady).
             for _ in 0..<50 {
                 if isSessionReady { break }
                 try? await Task.sleep(nanoseconds: 100_000_000)
@@ -135,7 +151,7 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
 
             connectionState = .connected
             onConnectionStateChanged?(connectionState)
-            print("[OpenAIRealtime] Connected")
+            print("[OpenAIRealtime] Connected (Decoupled Vocal-Cord + Frontier Brain mode)")
 
         } catch {
             lastError = error.localizedDescription
@@ -155,7 +171,6 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
         onDisconnected?()
     }
 
-    /// Replace the server-side conversation without ending live video mode.
     func reconnect() async throws {
         connectionState = .disconnected
         onConnectionStateChanged?(connectionState)
@@ -163,8 +178,6 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
         try await connect()
     }
 
-    /// Derive the Realtime WebSocket URL from the configured OpenAI base URL.
-    /// e.g. https://api.openai.com/v1 → wss://api.openai.com/v1/realtime?model=gpt-realtime
     private func buildWebSocketURL() -> URL? {
         var base = settings.openAIBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         while base.hasSuffix("/") { base = String(base.dropLast()) }
@@ -181,6 +194,8 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
     }
 
     private func closeWebSocket() {
+        brainTask?.cancel()
+        brainTask = nil
         receiveTask?.cancel()
         receiveTask = nil
         webSocket?.cancel(with: .normalClosure, reason: nil)
@@ -189,14 +204,14 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
         urlSession = nil
         isSessionReady = false
         isModelSpeaking = false
+        isSpeakingProgressCue = false
         isProcessing = false
+        latestVideoFrame = nil
         inputTranscriptionDeltas.removeAll()
     }
 
-    // MARK: - Session setup
+    // MARK: - Session setup (Gagged Vocal-Cord + Turkish Ear)
 
-    /// Configure the session: PCM16 in/out at 24 kHz, near-field Bluetooth mic noise reduction,
-    /// server VAD turn-taking, audio output with a voice, and language-pinned gpt-4o-transcribe.
     private func sendSessionUpdate() async throws {
         let voice = settings.openAIRealtimeVoice.isEmpty
             ? Constants.OpenAIRealtime.voice : settings.openAIRealtimeVoice
@@ -208,14 +223,14 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
             transcription["language"] = lang
         }
         if lang == "tr" {
-            transcription["prompt"] = "Türkçe günlük konuşma. Özel isimler: Nakata, Ray-Ban, Spotify, WhatsApp, Instagram."
+            transcription["prompt"] = "Türkçe konuşma. Özel isimler: Nakata, Atakan, Ray-Ban, Mac, Spotify, WhatsApp, Instagram, YouTube, Tailscale."
         }
 
         let session: [String: Any] = [
             "type": "session.update",
             "session": [
                 "type": "realtime",
-                "instructions": buildSystemPrompt(),
+                "instructions": "You are a precision voice synthesizer. Read ONLY the exact text provided in each response's instructions word-for-word with natural Turkish prosody, adding zero extra words, commentary, or greetings.",
                 "output_modalities": ["audio"],
                 "audio": [
                     "input": [
@@ -230,8 +245,8 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
                             "type": "server_vad",
                             "threshold": 0.55,
                             "prefix_padding_ms": 300,
-                            "silence_duration_ms": 600,
-                            "create_response": true,
+                            "silence_duration_ms": 550,
+                            "create_response": false,
                             "interrupt_response": true
                         ],
                         "transcription": transcription
@@ -249,36 +264,9 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
         try await sendJSON(session)
     }
 
-    private func buildSystemPrompt() -> String {
-        var prompt = """
-        You are Nakata, a sharp, high-IQ real-time AI voice and vision assistant integrated into Ray-Ban Meta Gen 3 smart glasses.
-        PRIMARY LANGUAGE & BLUETOOTH MIC PRIOR: The user's primary language is Turkish (tr-TR) spoken through a narrowband Bluetooth smart-glasses microphone. Always interpret ambiguous or muffled speech as natural Turkish words rather than guessing foreign languages, unless the user clearly speaks a full sentence in English.
-        Reply in natural, fluent, street-smart native Turkish using informal 'sen' (never robotic, childish, or translationese). Keep spoken answers crisp (1-3 sentences unless asked for depth).
-        Never read out markdown, bullet lists, URLs, or formatting symbols.
-        When camera frames are attached in the conversation, use them directly to describe what the user is looking at.
-        FULL-DUPLEX BARGE-IN: the instant the user interrupts, says 'dur'/'bekle'/'sus'/'stop', or changes topic, stop immediately and answer the new utterance.
-        """
-
-        let userPrompt = settings.userPrompt
-        if !userPrompt.isEmpty {
-            prompt += "\n\nAdditional instructions from user:\n\(userPrompt)"
-        }
-
-        let memories = settings.memories
-        if !memories.isEmpty {
-            prompt += "\n\nThings to remember about the user:"
-            for (key, value) in memories {
-                prompt += "\n- \(key): \(value)"
-            }
-        }
-        return prompt
-    }
-
-    // MARK: - Send Audio
+    // MARK: - Send Audio & Video
 
     func sendAudio(data: Data) {
-        // When wearing Bluetooth glasses/headphones there is no speaker-to-mic acoustic feedback,
-        // so keep streaming mic audio during replies to enable instant server-VAD barge-in.
         let allowFullDuplex = AudioSessionManager.shared.isBluetoothHFPActive
         guard connectionState.isUsable, (!isModelSpeaking || allowFullDuplex) else { return }
 
@@ -289,40 +277,171 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
         Task { try? await sendJSON(message) }
     }
 
-    // MARK: - Send Video
-
     func sendVideoFrame(imageData: Data) {
-        guard connectionState.isUsable, !isModelSpeaking else { return }
-
+        guard connectionState.isUsable else { return }
         let now = Date()
         guard now.timeIntervalSince(lastFrameTime) >= frameInterval else { return }
         lastFrameTime = now
-
-        // Add the frame as an image message. It becomes visual context for the model's next reply;
-        // it does NOT trigger a response on its own (server VAD drives responses off speech).
-        let dataURL = "data:image/jpeg;base64,\(imageData.base64EncodedString())"
-        let message: [String: Any] = [
-            "type": "conversation.item.create",
-            "item": [
-                "type": "message",
-                "role": "user",
-                "content": [
-                    ["type": "input_image", "image_url": dataURL]
-                ]
-            ]
-        ]
-        Task { try? await sendJSON(message) }
+        // Cache locally for the Frontier Brain rather than inflating Realtime WebSocket tokens.
+        latestVideoFrame = imageData
+        latestVideoFrameAt = now
     }
 
-    // MARK: - Send JSON
+    // MARK: - Frontier Brain Delegation & Verbatim Speech
+
+    private func handleCompletedUserTranscript(_ rawTranscript: String) {
+        let cleaned = rawTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+        let letterCount = cleaned.unicodeScalars.filter { CharacterSet.letters.contains($0) }.count
+        guard letterCount >= 2 else { return }
+
+        // Stop words spoken alone just halt speech without querying the brain.
+        let lower = cleaned.lowercased().trimmingCharacters(in: .punctuationCharacters)
+        if ["dur", "sus", "bekle", "iptal", "stop"].contains(lower) {
+            cancelActiveTurn()
+            return
+        }
+
+        brainTask?.cancel()
+        brainTurnGeneration += 1
+        let turnGen = brainTurnGeneration
+        isProcessing = true
+
+        // Attach camera frame only if captured recently (within last 15s of streaming).
+        let frame: Data? = (Date().timeIntervalSince(latestVideoFrameAt) <= 15) ? latestVideoFrame : nil
+
+        brainTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+
+            // Subtle cue if a Mac / WhatsApp / Spotify / web tool takes > 2.2s.
+            let cueTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 2_200_000_000)
+                guard let self, !Task.isCancelled, self.brainTurnGeneration == turnGen, !self.isModelSpeaking else { return }
+                self.isSpeakingProgressCue = true
+                try? await self.speakVerbatim("Bakıyorum.", updateTranscript: false)
+            }
+
+            let reply = await self.queryFrontierBrain(transcript: cleaned, imageData: frame)
+            cueTask.cancel()
+
+            guard !Task.isCancelled, self.brainTurnGeneration == turnGen, self.connectionState.isUsable else { return }
+            let spoken = Self.cleanForVerbatimSpeech(reply)
+            guard !spoken.isEmpty else {
+                self.isProcessing = false
+                return
+            }
+
+            if self.isSpeakingProgressCue {
+                self.isSpeakingProgressCue = false
+                self.onInterrupted?()
+                try? await self.sendJSON(["type": "response.cancel"])
+            }
+
+            do {
+                try await self.speakVerbatim(spoken, updateTranscript: true)
+            } catch {
+                print("[OpenAIRealtime] speakVerbatim failed: \(error)")
+                self.isProcessing = false
+            }
+        }
+    }
+
+    private func queryFrontierBrain(transcript: String, imageData: Data?) async -> String {
+        switch settings.aiBackend {
+        case .neon:
+            if let r = try? await queryNeonWithCandidates(transcript, imageData: imageData) { return r }
+        case .nakata:
+            if settings.isNakataConfigured,
+               let r = try? await NakataService.shared.generateReply(transcript, imageData: imageData) {
+                return r
+            }
+        case .claude:
+            if settings.isClaudeConfigured,
+               let r = try? await ClaudeService.shared.generateReply(transcript, imageData: imageData) {
+                return r
+            }
+        default:
+            break
+        }
+
+        // Primary Frontier Brain: GPT-6.3-Astra (reasoning_effort: low) + NakataMacTool + WebSearch + iPhone tools
+        do {
+            return try await OpenAIService.shared.generateReply(transcript, imageData: imageData)
+        } catch {
+            print("[OpenAIRealtime] OpenAI brain error (\(error.localizedDescription)) — trying Mac Neon OAuth fallback")
+            if let fallback = try? await queryNeonWithCandidates(transcript, imageData: imageData) {
+                return fallback
+            }
+            return "Bağlantıda geçici bir sorun oluştu, tekrar söyler misin?"
+        }
+    }
+
+    private func queryNeonWithCandidates(_ text: String, imageData: Data?) async throws -> String {
+        let candidates = [settings.neonBridgeURL, "http://192.168.0.14:8788", "http://100.84.4.35:8788"]
+        var lastError: Error = BackendError.notConfigured("Gemini Neon")
+        var seen = Set<String>()
+        for raw in candidates {
+            guard let root = BackendURL.root(from: raw), seen.insert(root.absoluteString).inserted else { continue }
+            do {
+                return try await NeonService.shared.generateReply(text, imageData: imageData, overrideBaseURL: root.absoluteString)
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError
+    }
+
+    private func speakVerbatim(_ text: String, updateTranscript: Bool) async throws {
+        if updateTranscript {
+            onOutputTranscription?(text)
+        }
+        let payload: [String: Any] = [
+            "type": "response.create",
+            "response": [
+                "conversation": "none",
+                "output_modalities": ["audio"],
+                "instructions": "Read the following text aloud word-for-word in natural, crisp Turkish (or the text's language), adding zero extra words before or after:\n\(text)"
+            ]
+        ]
+        try await sendJSON(payload)
+    }
+
+    private func cancelActiveTurn() {
+        brainTask?.cancel()
+        brainTask = nil
+        brainTurnGeneration += 1
+        isSpeakingProgressCue = false
+        isModelSpeaking = false
+        isProcessing = false
+        onInterrupted?()
+        Task { try? await sendJSON(["type": "response.cancel"]) }
+    }
+
+    /// Strips emojis, markdown symbols, and raw URLs so the Realtime synthesizer speaks cleanly.
+    nonisolated static func cleanForVerbatimSpeech(_ raw: String) -> String {
+        var s = raw
+            .replacingOccurrences(of: "**", with: "")
+            .replacingOccurrences(of: "__", with: "")
+            .replacingOccurrences(of: "`", with: "")
+        // Strip markdown links [label](url) -> label
+        s = s.replacingOccurrences(of: #"\[([^\]]+)\]\([^)]+\)"#, with: "$1", options: .regularExpression)
+        // Strip bare URLs
+        s = s.replacingOccurrences(of: #"https?://\S+"#, with: "", options: .regularExpression)
+        // Strip emoji / pictographs (> U+1F300) so the voice never reads emoji descriptions
+        let filteredScalars = s.unicodeScalars.filter { scalar in
+            !(0x1F300...0x1FAFF).contains(scalar.value) && !(0x2600...0x27BF).contains(scalar.value)
+        }
+        s = String(String.UnicodeScalarView(filteredScalars))
+        s = s.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+        return ChatGPTSubscription.capForSpeech(s.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    // MARK: - Send JSON & Receive Loop
 
     private func sendJSON(_ object: [String: Any]) async throws {
         guard let webSocket = webSocket else { throw AIBackendError.notConnected }
         let data = try JSONSerialization.data(withJSONObject: object)
         try await webSocket.send(.string(String(decoding: data, as: UTF8.self)))
     }
-
-    // MARK: - Receive Loop
 
     private func startReceiving() {
         receiveTask = Task { [weak self] in
@@ -351,7 +470,6 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
 
         switch type {
         case "session.created":
-            // Push our config, then consider the session ready to stream.
             do {
                 try await sendSessionUpdate()
                 isSessionReady = true
@@ -363,8 +481,8 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
             isSessionReady = true
 
         case "input_audio_buffer.speech_started":
-            // User started talking → the server will interrupt the model. Reflect that locally.
-            isModelSpeaking = false
+            // Instant barge-in: flush queued audio playback, cancel in-flight brain call & active speech.
+            cancelActiveTurn()
             isProcessing = true
 
         case "response.output_audio.delta":
@@ -374,16 +492,15 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
                 onAudioReceived?(audio)
             }
 
-        case "response.output_audio_transcript.delta":
-            if let text = json["delta"] as? String, !text.isEmpty {
-                onOutputTranscription?(text)
-            }
-
         case "conversation.item.input_audio_transcription.completed":
             let itemID = json["item_id"] as? String ?? "current"
-            let transcript = json["transcript"] as? String ?? inputTranscriptionDeltas[itemID] ?? ""
+            let transcript = (json["transcript"] as? String ?? inputTranscriptionDeltas[itemID] ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
             inputTranscriptionDeltas.removeValue(forKey: itemID)
-            if !transcript.isEmpty { onInputTranscription?(transcript, true) }
+            if !transcript.isEmpty {
+                onInputTranscription?(transcript, true)
+                handleCompletedUserTranscript(transcript)
+            }
 
         case "conversation.item.input_audio_transcription.delta":
             let itemID = json["item_id"] as? String ?? "current"
@@ -394,15 +511,22 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
                 onInputTranscription?(transcript, false)
             }
 
-        case "response.done", "response.output_audio.done":
+        case "response.done":
             isModelSpeaking = false
-            isProcessing = false
-            onTurnComplete?()
+            if isSpeakingProgressCue {
+                isSpeakingProgressCue = false
+            } else {
+                isProcessing = false
+                onTurnComplete?()
+            }
 
         case "error":
             let detail = ((json["error"] as? [String: Any])?["message"] as? String) ?? "unknown error"
-            print("[OpenAIRealtime] Server error: \(detail)")
-            lastError = detail
+            // Ignore benign "response_cancel_not_active" when cancelling an already-finished response
+            if !detail.lowercased().contains("no active response") {
+                print("[OpenAIRealtime] Server error: \(detail)")
+                lastError = detail
+            }
 
         default:
             break
@@ -433,14 +557,12 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
         let voice: String
     }
 
-    /// Pulls the local OpenAI key from the Mac mini bridge (`GET /openai/bootstrap`, LAN/Tailscale only)
-    /// into the iPhone's encrypted Keychain so the user never has to type a 164-char `sk-proj-...` key.
     nonisolated static func fetchBootstrapFromBridge(candidateURLs: [String], token: String) async -> BootstrapPayload? {
         var seen = Set<String>()
         for raw in candidateURLs {
             guard let root = BackendURL.root(from: raw), seen.insert(root.absoluteString).inserted else { continue }
             var req = URLRequest(url: root.appendingPathComponent("openai/bootstrap"))
-            req.timeoutInterval = 3.0
+            req.timeoutInterval = 3.5
             let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmedToken.isEmpty {
                 req.setValue("Bearer \(trimmedToken)", forHTTPHeaderField: "Authorization")
@@ -452,7 +574,7 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
                       let key = json["apiKey"] as? String, key.hasPrefix("sk-") else { continue }
                 return BootstrapPayload(
                     apiKey: key,
-                    realtimeModel: (json["realtimeModel"] as? String) ?? "gpt-realtime-2.1",
+                    realtimeModel: (json["realtimeModel"] as? String) ?? "gpt-realtime-2.1-mini",
                     chatModel: (json["chatModel"] as? String) ?? "gpt-6.3-astra",
                     voice: (json["voice"] as? String) ?? "marin"
                 )
@@ -466,8 +588,6 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
 
 // MARK: - GeminiLiveService conformance
 
-/// GeminiLiveService already implements the whole surface; expose its sample rates so it satisfies
-/// `LiveVideoService` and can be selected interchangeably with the OpenAI backend.
 extension GeminiLiveService: LiveVideoService {
     var inputSampleRate: Int { Constants.GeminiLive.inputSampleRate }
     var outputSampleRate: Int { Constants.GeminiLive.outputSampleRate }

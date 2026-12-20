@@ -189,6 +189,150 @@ function readLocalOpenAIKey(): string {
 	}
 }
 
+function readNakataGatewayToken(): string {
+	const envTok = (process.env.NAKATA_MOBILE_TOKEN ?? "").trim();
+	if (envTok) return envTok;
+	const zshPath = join(homedir(), ".zshrc");
+	if (!existsSync(zshPath)) return "";
+	try {
+		const raw = readFileSync(zshPath, "utf8");
+		const match = /^export\s+NAKATA_MOBILE_TOKEN=(.+)$/m.exec(raw);
+		return (match?.[1] ?? "").trim().replace(/^['"]|['"]$/g, "");
+	} catch {
+		return "";
+	}
+}
+
+function runOsascript(script: string, timeoutMs = 6000): Promise<string> {
+	return new Promise((resolve, reject) => {
+		const child = spawn("/usr/bin/osascript", ["-e", script], {
+			stdio: ["ignore", "pipe", "pipe"],
+		});
+		let out = "";
+		let err = "";
+		const t = setTimeout(() => {
+			child.kill("SIGTERM");
+			reject(new Error("osascript timed out"));
+		}, timeoutMs);
+		child.stdout.setEncoding("utf8");
+		child.stdout.on("data", (c: string) => {
+			out += c;
+		});
+		child.stderr.setEncoding("utf8");
+		child.stderr.on("data", (c: string) => {
+			err += c;
+		});
+		child.on("close", (code) => {
+			clearTimeout(t);
+			if (code !== 0 && !out.trim()) {
+				reject(new Error(err.trim() || `osascript exited ${code}`));
+			} else {
+				resolve(out.trim());
+			}
+		});
+	});
+}
+
+async function handleMacTask(body: Record<string, unknown>): Promise<string> {
+	const action = String(body.action ?? "nakata_agent").trim();
+	const query = String(body.query ?? "").trim();
+	const target = String(body.target ?? "").trim();
+	const value = String(body.value ?? "").trim();
+	const task = String(body.task ?? "").trim();
+
+	if (action === "spotify_play") {
+		if (!query) {
+			await runOsascript('tell application "Spotify" to play');
+			const info = await runOsascript(
+				'if application "Spotify" is running then\ntell application "Spotify"\nif player state is playing then return (name of current track) & " - " & (artist of current track)\nend tell\nend if\nreturn ""',
+			).catch(() => "");
+			return info ? `Spotify devam ediyor: ${info}` : "Spotify çalmaya başladı.";
+		}
+		// Search public iTunes track catalog to get an exact song match or open Spotify search URI directly
+		const safeQ = query.replace(/["\\]/g, "");
+		const encoded = encodeURIComponent(query);
+		await runOsascript(`open location "spotify:search:${encoded}"`);
+		await new Promise((r) => setTimeout(r, 1200));
+		await runOsascript('tell application "Spotify" to play').catch(() => {});
+		return `Spotify'da "${safeQ}" açıldı.`;
+	}
+	if (action === "spotify_pause") {
+		await runOsascript('tell application "Spotify" to pause');
+		return "Spotify duraklatıldı.";
+	}
+	if (action === "spotify_next") {
+		await runOsascript('tell application "Spotify" to next track');
+		await new Promise((r) => setTimeout(r, 400));
+		const info = await runOsascript(
+			'tell application "Spotify" to return (name of current track) & " - " & (artist of current track)',
+		).catch(() => "");
+		return info ? `Sıradaki parça: ${info}` : "Sıradaki parçaya geçildi.";
+	}
+	if (action === "spotify_prev") {
+		await runOsascript('tell application "Spotify" to previous track');
+		return "Önceki parçaya dönüldü.";
+	}
+	if (action === "spotify_status") {
+		const info = await runOsascript(
+			'if application "Spotify" is running then\ntell application "Spotify"\nif player state is playing then\nreturn "Çalıyor: " & (name of current track) & " - " & (artist of current track)\nelse\nreturn "Spotify açık ama şu an duraklatılmış."\nend if\nend tell\nelse\nreturn "Spotify şu an kapalı."\nend if',
+		);
+		return info || "Spotify şu an kapalı.";
+	}
+	if (action === "mac_volume") {
+		if (value === "mute") {
+			await runOsascript("set volume with output muted");
+			return "Mac sesi kapatıldı.";
+		}
+		if (value.startsWith("+") || value.startsWith("-")) {
+			const delta = Number.parseInt(value, 10) || 15;
+			const nextVol = await runOsascript(
+				`set cur to output volume of (get volume settings)\nset nv to cur + (${delta})\nif nv > 100 then set nv to 100\nif nv < 0 then set nv to 0\nset volume output volume nv without output muted\nreturn nv`,
+			);
+			return `Mac ses seviyesi yüzde ${nextVol}.`;
+		}
+		const lvl = Math.max(0, Math.min(100, Number.parseInt(value, 10) || 50));
+		await runOsascript(`set volume output volume ${lvl} without output muted`);
+		return `Mac ses seviyesi yüzde ${lvl} yapıldı.`;
+	}
+	if (action === "mac_open") {
+		if (!target) return "Açılacak uygulama veya adres belirtilmedi.";
+		const safe = target.replace(/["\\]/g, "");
+		if (/^https?:\/\//i.test(safe)) {
+			await runOsascript(`open location "${safe}"`);
+			return `Mac'te adres açıldı: ${safe}`;
+		}
+		await runOsascript(`tell application "${safe}" to activate`);
+		return `Mac'te ${safe} açıldı.`;
+	}
+
+	// Default: delegate full task (WhatsApp, iMessage, browser/CUA, repo, terminal) to Nakata Gateway (:8787)
+	const instruction = task || query || target;
+	if (!instruction) return "Görev metni boş.";
+	const gwToken = readNakataGatewayToken();
+	const headers: Record<string, string> = { "Content-Type": "application/json" };
+	if (gwToken) headers.Authorization = `Bearer ${gwToken}`;
+	const resp = await fetch("http://127.0.0.1:8787/v1/messages", {
+		method: "POST",
+		headers,
+		body: JSON.stringify({
+			text: `[Ray-Ban Gözlük Sesli Komutu — sonucu kulaklığa okunacağı için 1-2 kısa cümlede, emojisiz ve markdown'sız Türkçe özetle]: ${instruction}`,
+			conversation_id: "glasses-live-mac",
+			request_id: randomUUID(),
+			profile: "m",
+		}),
+		signal: AbortSignal.timeout(70_000),
+	});
+	const data = (await resp.json().catch(() => ({}))) as {
+		ok?: boolean;
+		result?: string;
+		error?: string;
+	};
+	if (!resp.ok || !data.ok || !data.result) {
+		throw new Error(data.error || `Nakata Gateway HTTP ${resp.status}`);
+	}
+	return data.result.trim();
+}
+
 export function isPrivateOrTailscaleIP(rawAddr?: string | null): boolean {
 	if (!rawAddr) return false;
 	const ip = rawAddr.startsWith("::ffff:") ? rawAddr.slice(7) : rawAddr;
@@ -238,10 +382,27 @@ if (import.meta.main) {
 				return jsonResponse({
 					ok: true,
 					apiKey,
-					realtimeModel: "gpt-realtime-2.1",
+					realtimeModel: "gpt-realtime-2.1-mini",
 					chatModel: "gpt-6.3-astra",
 					voice: "marin",
 				});
+			}
+			if (req.method === "POST" && url.pathname === "/v1/mac/task") {
+				if (req.headers.get("x-forwarded-for") || req.headers.get("cf-connecting-ip")) {
+					return jsonResponse({ error: { message: "Direct LAN/Tailscale connection required" } }, 403);
+				}
+				const clientIP = server.requestIP(req)?.address ?? "";
+				if (!isPrivateOrTailscaleIP(clientIP)) {
+					return jsonResponse({ error: { message: "Forbidden outside LAN/Tailscale" } }, 403);
+				}
+				try {
+					const body = (await req.json()) as Record<string, unknown>;
+					const result = await handleMacTask(body);
+					return jsonResponse({ ok: true, result });
+				} catch (err) {
+					const message = err instanceof Error ? err.message : String(err);
+					return jsonResponse({ error: { message } }, 502);
+				}
 			}
 			if (req.method === "GET" && url.pathname === "/v1/models") {
 				return jsonResponse({

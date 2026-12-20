@@ -34,6 +34,12 @@ final class OpenAIService: ObservableObject {
 
     /// Send a prompt (optionally with an image) and deliver the reply via `onAgentMessage`.
     func sendMessage(_ text: String, imageData: Data? = nil) async throws {
+        let reply = try await generateReply(text, imageData: imageData)
+        onAgentMessage?(reply)
+    }
+
+    /// Generate a smart reply (used both by sendMessage and as the Frontier Brain behind GPT Live).
+    func generateReply(_ text: String, imageData: Data? = nil) async throws -> String {
         guard settings.isOpenAIConfigured else { throw OpenAIError.notConfigured }
         // Record the utterance for the tool registry's relative-time guard.
         NativeToolContext.shared.set(text)
@@ -62,7 +68,7 @@ final class OpenAIService: ObservableObject {
             }
         }
         ConversationContext.shared.record(user: text, assistant: reply)
-        onAgentMessage?(reply)
+        return reply
     }
 
     // MARK: - ChatGPT subscription (Responses API)

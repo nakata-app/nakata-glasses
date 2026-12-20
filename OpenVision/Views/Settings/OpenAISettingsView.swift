@@ -12,7 +12,7 @@ struct OpenAISettingsView: View {
     @State private var model: String = "gpt-6.3-astra"
     @State private var baseURL: String = "https://api.openai.com/v1"
     @State private var liveByDefault: Bool = true
-    @State private var realtimeModel: String = "gpt-realtime-2.1"
+    @State private var realtimeModel: String = "gpt-realtime-2.1-mini"
     @State private var realtimeVoice: String = "marin"
     @State private var isSyncingBridge = false
     @State private var bridgeSyncMessage: String?
@@ -126,7 +126,7 @@ struct OpenAISettingsView: View {
                 .autocorrectionDisabled()
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack {
-                    ForEach(["gpt-realtime-2.1", "gpt-realtime-2.1-mini", "gpt-realtime"], id: \.self) { preset in
+                    ForEach(["gpt-realtime-2.1-mini", "gpt-realtime-2.1", "gpt-realtime"], id: \.self) { preset in
                         Button(preset) { realtimeModel = preset }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
@@ -142,7 +142,7 @@ struct OpenAISettingsView: View {
         } header: {
             Text("GPT Live (Realtime)")
         } footer: {
-            Text("Streams 24 kHz full-duplex voice (and glasses camera frames when paired) directly over WebSocket with no TTS delay.")
+            Text("Decoupled Architecture: Realtime provides 24 kHz voice + Turkish gpt-4o-transcribe ear, while all intelligence & Mac/phone tools run on your Frontier Brain (gpt-6.3-astra, OAuth Gemini Neon, Claude, or Nakata).")
         }
 
         // Model
@@ -319,7 +319,7 @@ struct OpenAISettingsView: View {
         settingsManager.settings.openAIBaseURL = url.isEmpty ? "https://api.openai.com/v1" : url
         settingsManager.settings.openAILiveByDefault = liveByDefault
         let trimmedLiveModel = realtimeModel.trimmingCharacters(in: .whitespacesAndNewlines)
-        settingsManager.settings.openAIRealtimeModel = trimmedLiveModel.isEmpty ? "gpt-realtime-2.1" : trimmedLiveModel
+        settingsManager.settings.openAIRealtimeModel = trimmedLiveModel.isEmpty ? "gpt-realtime-2.1-mini" : trimmedLiveModel
         settingsManager.settings.openAIRealtimeVoice = realtimeVoice.isEmpty ? "marin" : realtimeVoice
         let trimmedSubscriptionModel = subscriptionModel.trimmingCharacters(in: .whitespacesAndNewlines)
         settingsManager.settings.openAISubscriptionModel = trimmedSubscriptionModel.isEmpty
