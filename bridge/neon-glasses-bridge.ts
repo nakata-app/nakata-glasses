@@ -28,7 +28,7 @@ export const SUPPORTED_NEON_MODELS = [
 	{ id: "gemini-4-neon-high", label: "Gemini 4 Neon (High · Deep Reasoning)" },
 	{ id: "gemini-4-carbon-medium", label: "Gemini 4 Carbon (Medium)" },
 	{ id: "gemini-4-carbon-high", label: "Gemini 4 Carbon (High)" },
-	{ id: "gemini-helium", label: "Gemini Helium (Fast)" },
+	{ id: "gemini-helium-low", label: "Gemini Helium (Fast)" },
 	{ id: "gemini-4-hydrogen-low", label: "Gemini 4 Hydrogen (Low)" },
 	{ id: "gemini-4-hydrogen-medium", label: "Gemini 4 Hydrogen (Medium)" },
 ] as const;
@@ -43,7 +43,7 @@ export function normalizeNeonModel(requested?: string): string {
 	if (raw === "neon-medium") return "gemini-4-neon-medium";
 	if (raw === "neon-high") return "gemini-4-neon-high";
 	if (raw === "carbon") return "gemini-4-carbon-medium";
-	if (raw === "helium") return "gemini-helium";
+	if (raw === "helium" || raw === "gemini-helium") return "gemini-helium-low";
 	if (raw === "hydrogen") return "gemini-4-hydrogen-low";
 	if (ALLOWED_MODELS.has(raw)) return raw;
 	return "gemini-4-neon-low";

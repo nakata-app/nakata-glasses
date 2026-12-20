@@ -263,8 +263,8 @@ struct AppSettings: Codable, Equatable {
 
     // MARK: - Gemini Neon (OAuth bridge) Configuration
 
-    /// Mac mini bridge (bridge/neon-glasses-bridge.ts), e.g. "http://100.x.y.z:8788" over Tailscale.
-    var neonBridgeURL: String = "http://localhost:8788"
+    /// Mac mini bridge (bridge/neon-glasses-bridge.ts), e.g. "http://192.168.0.14:8788" (LAN) or "http://100.x.y.z:8788" (Tailscale).
+    var neonBridgeURL: String = "http://192.168.0.14:8788"
 
     /// Bridge model id (gemini-4-neon-low / -medium / -high, gemini-4-carbon-medium, gemini-helium...).
     var neonModel: String = "gemini-4-neon-low"

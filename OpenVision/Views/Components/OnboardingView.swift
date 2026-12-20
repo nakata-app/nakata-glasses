@@ -75,11 +75,7 @@ struct OnboardingView: View {
                             .padding(.vertical, 12)
                             .background(
                                 Capsule()
-                                    .fill(LinearGradient(
-                                        colors: [.blue, .purple],
-                                        startPoint: .leading,
-                                        endPoint: .trailing
-                                    ))
+                                    .fill(Theme.buttonGradient)
                             )
                         }
                     }
@@ -109,7 +105,7 @@ private struct WelcomePage: View {
                     Circle()
                         .stroke(
                             LinearGradient(
-                                colors: [.blue.opacity(0.3), .purple.opacity(0.3)],
+                                colors: [Theme.accentBright.opacity(0.35), Theme.accentDeep.opacity(0.35)],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             ),
@@ -121,31 +117,25 @@ private struct WelcomePage: View {
 
                 // Main logo circle
                 Circle()
-                    .fill(
-                        LinearGradient(
-                            colors: [.blue, .purple],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
+                    .fill(Theme.buttonGradient)
                     .frame(width: 100, height: 100)
-                    .shadow(color: .blue.opacity(0.5), radius: 20)
+                    .shadow(color: Theme.glow.opacity(0.5), radius: 20)
 
                 // Glasses icon
                 Image(systemName: "eyeglasses")
                     .font(.system(size: 44))
-                    .foregroundColor(.white)
+                    .foregroundColor(.black.opacity(0.88))
             }
             .scaleEffect(logoScale)
             .opacity(logoOpacity)
 
             // Title
             VStack(spacing: 8) {
-                Text("OpenVision")
+                Text("Nakata Glasses")
                     .font(.system(size: 42, weight: .bold))
                     .foregroundColor(.white)
 
-                Text("Your glasses. Your AI. Your rules.")
+                Text("Ray-Ban Meta Gen 3 \u{00b7} OAuth Neon & Live AI")
                     .font(.title3)
                     .foregroundColor(.white.opacity(0.7))
             }
@@ -178,9 +168,9 @@ private struct FeaturesPage: View {
             VStack(spacing: 24) {
                 FeatureRow(
                     icon: "mic.fill",
-                    color: .blue,
+                    color: Theme.accent,
                     title: "Voice Control",
-                    description: "Say \"Ok Vision\" to activate. Hands-free interaction."
+                    description: "Say \"Ok Nakata\" to activate. Hands-free Turkish & English."
                 )
 
                 FeatureRow(
@@ -291,7 +281,7 @@ private struct SetupPage: View {
                 SetupStep(
                     number: 4,
                     title: "Start Talking",
-                    description: "Say \"Ok Vision\" and ask anything"
+                    description: "Say \"Ok Nakata\" and ask anything"
                 )
             }
             .padding(.horizontal, 24)
@@ -312,18 +302,12 @@ private struct SetupStep: View {
             // Number badge
             ZStack {
                 Circle()
-                    .fill(
-                        LinearGradient(
-                            colors: [.blue, .purple],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
+                    .fill(Theme.buttonGradient)
                     .frame(width: 36, height: 36)
 
                 Text("\(number)")
                     .font(.headline)
-                    .foregroundColor(.white)
+                    .foregroundColor(.black.opacity(0.88))
             }
 
             // Text
@@ -407,15 +391,9 @@ private struct GetStartedPage: View {
                     .padding(.vertical, 16)
                     .background(
                         Capsule()
-                            .fill(
-                                LinearGradient(
-                                    colors: [.blue, .purple],
-                                    startPoint: .leading,
-                                    endPoint: .trailing
-                                )
-                            )
+                            .fill(Theme.buttonGradient)
                     )
-                    .shadow(color: .blue.opacity(0.3), radius: 10)
+                    .shadow(color: Theme.glow.opacity(0.35), radius: 10)
             }
             .scaleEffect(buttonScale)
             .padding(.horizontal, 32)

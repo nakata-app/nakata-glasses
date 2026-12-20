@@ -168,6 +168,10 @@
         </dict>
     </dict>
 
+    <!-- Export Compliance (standard HTTPS/TLS only) -->
+    <key>ITSAppUsesNonExemptEncryption</key>
+    <false/>
+
     <!-- Appearance -->
     <key>UIUserInterfaceStyle</key>
     <string>Dark</string>
