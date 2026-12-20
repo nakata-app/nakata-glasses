@@ -90,9 +90,25 @@ struct GlassesSettingsView: View {
                         HStack {
                             Text("Active Device")
                             Spacer()
-                            Text(device)
+                            Text(glassesManager.deviceName ?? device)
                                 .foregroundColor(.secondary)
                         }
+                    }
+
+                    if let battery = glassesManager.batteryLevel {
+                        HStack {
+                            Text("Battery")
+                            Spacer()
+                            Text(glassesManager.isCharging ? "\(battery)% (Charging)" : "\(battery)%")
+                                .foregroundColor(battery <= 15 && !glassesManager.isCharging ? .red : .secondary)
+                        }
+                    }
+
+                    HStack {
+                        Text("Worn")
+                        Spacer()
+                        Text(glassesManager.isWorn ? "Worn" : "Not worn")
+                            .foregroundColor(.secondary)
                     }
 
                     HStack {
@@ -113,6 +129,8 @@ struct GlassesSettingsView: View {
                     }
                 } header: {
                     Text("Device Status")
+                } footer: {
+                    Text("Ray-Ban Meta Gen 3 streams the camera over local Wi-Fi. Enable Local Network access for Nakata Glasses in iOS Settings if streaming fails.")
                 }
 
                 // Camera Controls

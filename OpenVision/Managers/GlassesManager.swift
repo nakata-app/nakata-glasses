@@ -42,6 +42,13 @@ final class GlassesManager: ObservableObject {
     /// Error message for UI display
     @Published var errorMessage: String?
 
+    /// Live device state (DAT 1.2.0 Device.addDeviceStateListener)
+    @Published var batteryLevel: Int? = nil
+    @Published var isCharging: Bool = false
+    @Published var isWorn: Bool = false
+    @Published var isHingeOpen: Bool = true
+    @Published var deviceName: String? = nil
+
     // MARK: - Private Properties
 
     private let wearables = Wearables.shared
@@ -57,6 +64,7 @@ final class GlassesManager: ObservableObject {
     private var videoFrameListenerToken: (any AnyListenerToken)?
     private var photoDataListenerToken: (any AnyListenerToken)?
     private var errorListenerToken: (any AnyListenerToken)?
+    private var deviceStateListenerToken: (any AnyListenerToken)?
 
     // MARK: - Callbacks
 
@@ -113,6 +121,7 @@ final class GlassesManager: ObservableObject {
             isRegistered = false
             connectedDevice = nil
             connectedDeviceCount = 0
+            detachDeviceStateListener()
             errorMessage = nil
             print("[GlassesManager] Unregistration successful")
         } catch {
@@ -203,7 +212,13 @@ final class GlassesManager: ObservableObject {
             let sessionErrorTask = Task {
                 for await error in session.errorStream() {
                     print("[GlassesManager] Device session error: \(error) — \(error.description)")
-                    await MainActor.run { self.errorMessage = "Session error: \(error.description)" }
+                    await MainActor.run {
+                        if case .deviceNotWorn = error {
+                            self.errorMessage = Self.notWornMessage
+                        } else {
+                            self.errorMessage = "Session error: \(error.description)"
+                        }
+                    }
                 }
             }
             defer { sessionErrorTask.cancel() }
@@ -250,7 +265,11 @@ final class GlassesManager: ObservableObject {
             isStreaming = true
             print("[GlassesManager] Streaming started successfully")
         } catch {
-            errorMessage = "Stream start failed: \(error.localizedDescription)"
+            if case .deviceNotWorn = error {
+                errorMessage = Self.notWornMessage
+            } else {
+                errorMessage = "Stream start failed: \(error.localizedDescription)"
+            }
             print("[GlassesManager] Stream start error: \(error)")
             cleanupStreamListeners()
             camera = nil
@@ -318,6 +337,11 @@ final class GlassesManager: ObservableObject {
                 await MainActor.run {
                     self.connectedDeviceCount = devices.count
                     self.connectedDevice = devices.first
+                    if let id = devices.first {
+                        self.attachDeviceStateListener(for: id)
+                    } else {
+                        self.detachDeviceStateListener()
+                    }
                     print("[GlassesManager] Devices updated: \(devices.count) connected")
                 }
             }
@@ -371,7 +395,11 @@ final class GlassesManager: ObservableObject {
                 // error ("Critical error, the stream should end" — issue #55). Only alert
                 // for errors that happen while the user is actually looking at the app.
                 if UIApplication.shared.applicationState == .active {
-                    self?.errorMessage = error.localizedDescription
+                    if case .localNetworkPermissionDenied = error {
+                        self?.errorMessage = "Local Network permission denied — enable Local Network in iOS Settings → Nakata Glasses for Wi-Fi camera streaming."
+                    } else {
+                        self?.errorMessage = error.localizedDescription
+                    }
                 }
                 print("[GlassesManager] Stream error: \(error)")
             }
@@ -397,6 +425,32 @@ final class GlassesManager: ObservableObject {
         } catch {
             print("[GlassesManager] OSLogStore dump failed: \(error)")
         }
+    }
+
+    private static let notWornMessage = "Glasses are not being worn — put on your glasses and try again."
+
+    /// Subscribe to live battery / charging / don / hinge state of the connected glasses.
+    private func attachDeviceStateListener(for id: DeviceIdentifier) {
+        deviceStateListenerToken = nil
+        guard let device = wearables.deviceForIdentifier(id) else { return }
+        deviceName = device.nameOrId()
+        deviceStateListenerToken = device.addDeviceStateListener { [weak self] state in
+            Task { @MainActor in
+                self?.batteryLevel = state.batteryLevel
+                self?.isCharging = (state.chargingState == .charging)
+                self?.isWorn = (state.donState == .donned)
+                self?.isHingeOpen = (state.hingeState == .open)
+            }
+        }
+    }
+
+    private func detachDeviceStateListener() {
+        deviceStateListenerToken = nil
+        deviceName = nil
+        batteryLevel = nil
+        isCharging = false
+        isWorn = false
+        isHingeOpen = true
     }
 
     private func cleanupStreamListeners() {

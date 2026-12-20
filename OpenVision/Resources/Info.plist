@@ -6,7 +6,7 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>$(DEVELOPMENT_LANGUAGE)</string>
     <key>CFBundleDisplayName</key>
-    <string>OpenVision</string>
+    <string>Nakata Glasses</string>
     <key>CFBundleExecutable</key>
     <string>$(EXECUTABLE_NAME)</string>
     <key>CFBundleIdentifier</key>
@@ -119,6 +119,15 @@
     <key>NSPhotoLibraryUsageDescription</key>
     <string>OpenVision can access your photo library to share images with the AI.</string>
 
+    <!-- Local network access for Ray-Ban Meta Gen 3 Wi-Fi camera streaming (DAT 1.2.0) -->
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Nakata Glasses connects to your Ray-Ban Meta Gen 3 glasses over local Wi-Fi for high-speed camera streaming and photo capture.</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_bonjour._tcp</string>
+        <string>_http._tcp</string>
+    </array>
+
     <!-- Location (if needed for context) -->
     <key>NSLocationWhenInUseUsageDescription</key>
     <string>OpenVision can use your location to provide location-aware responses.</string>
@@ -153,6 +162,11 @@
         <string>$(CLIENT_TOKEN)</string>
         <key>TeamID</key>
         <string>$(DEVELOPMENT_TEAM)</string>
+        <key>Analytics</key>
+        <dict>
+            <key>OptOut</key>
+            <true/>
+        </dict>
     </dict>
 
     <!-- Appearance -->

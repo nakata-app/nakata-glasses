@@ -73,7 +73,11 @@ struct OpenVisionApp: App {
 
         Task {
             do {
-                _ = try await Wearables.shared.handleUrl(url)
+                _ = try await Wearables.shared.handleUrl(url) { request in
+                    Task {
+                        try? await request.continueRegistration()
+                    }
+                }
                 print("[OpenVisionApp] URL handled successfully")
             } catch {
                 print("[OpenVisionApp] Error handling URL: \(error)")
