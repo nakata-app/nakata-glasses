@@ -8,6 +8,7 @@ struct VoiceSettingsView: View {
     // MARK: - Environment
 
     @EnvironmentObject var settingsManager: SettingsManager
+    @ObservedObject private var speechLanguage = SpeechLanguageStore.shared
 
 
     // MARK: - Computed Properties
@@ -50,6 +51,19 @@ struct VoiceSettingsView: View {
 
     var body: some View {
         Form {
+            // Speech & Recognition Language Section
+            Section {
+                Picker("Speech & Recognition Language", selection: $speechLanguage.option) {
+                    ForEach(SpeechLanguageOption.allCases) { option in
+                        Text(option.displayName).tag(option)
+                    }
+                }
+            } header: {
+                Text("Language")
+            } footer: {
+                Text("Sets the language used to understand your voice and to pick the default spoken voice. Wake phrases: \"Ok Vision\", \"Ok Nakata\", \"Tamam Nakata\". Stop words: stop, dur, sus, iptal.")
+            }
+
             // Wake Word Section
             Section {
                 Toggle(isOn: $settingsManager.settings.wakeWordEnabled) {

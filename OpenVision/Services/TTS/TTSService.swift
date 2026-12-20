@@ -50,8 +50,25 @@ final class TTSService: NSObject, ObservableObject {
             return voice
         }
 
-        // Fall back to default English voice
-        return AVSpeechSynthesisVoice(language: "en-US")
+        // Fall back to the voice for the selected speech language (Turkish by default)
+        return AVSpeechSynthesisVoice(language: SpeechLanguageStore.shared.resolvedLocaleIdentifier)
+            ?? AVSpeechSynthesisVoice(language: "tr-TR")
+            ?? AVSpeechSynthesisVoice(language: "en-US")
+    }
+
+    /// Voices for the active language first, then Turkish and English, best quality first.
+    static func availableVoicesForActiveLanguage() -> [AVSpeechSynthesisVoice] {
+        let active = SpeechLanguageStore.shared.languageCodePrefix
+        var ordered: [String] = [active]
+        for code in ["tr", "en"] where !ordered.contains(code) { ordered.append(code) }
+        var seen = Set<String>()
+        var result: [AVSpeechSynthesisVoice] = []
+        for code in ordered {
+            for voice in availableVoices(for: code) where seen.insert(voice.identifier).inserted {
+                result.append(voice)
+            }
+        }
+        return result
     }
 
     /// Get all available voices for a language

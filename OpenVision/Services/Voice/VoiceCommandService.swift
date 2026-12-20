@@ -84,7 +84,19 @@ final class VoiceCommandService: ObservableObject {
 
     // MARK: - Speech Recognition
 
-    private let speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+    private var speechRecognizer: SFSpeechRecognizer? = VoiceCommandService.makeRecognizer()
+
+    /// Recognizer for the user-selected language (Turkish by default), falling back to en-US.
+    private static func makeRecognizer() -> SFSpeechRecognizer? {
+        SFSpeechRecognizer(locale: SpeechLanguageStore.shared.resolvedLocale)
+            ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+    }
+
+    private func speechLanguageDidChange() {
+        speechRecognizer = Self.makeRecognizer()
+        guard isListening, state == .idle || state == .conversationMode else { return }
+        restartRecognition()
+    }
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
 
@@ -137,6 +149,11 @@ final class VoiceCommandService: ObservableObject {
     private init() {
         setupActivationSound()
         setupSpeechDetector()
+        NotificationCenter.default.addObserver(
+            forName: SpeechLanguageStore.didChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.speechLanguageDidChange() }
+        }
     }
 
     /// Wire VAD events and load the model. The model load is async and may fail (no assets, older
@@ -310,7 +327,7 @@ final class VoiceCommandService: ObservableObject {
     private func configureRecognitionRequest(_ request: SFSpeechAudioBufferRecognitionRequest) {
         request.shouldReportPartialResults = true
         request.taskHint = .search
-        var phrases = ["Ok Vision", "Okay Vision", "Hey Vision", "Vision"]
+        var phrases = ["Ok Vision", "Okay Vision", "Hey Vision", "Vision", "Ok Nakata", "Hey Nakata", "Tamam Nakata"]
         if !wakeWord.isEmpty { phrases.insert(wakeWord, at: 0) }
         request.contextualStrings = phrases
     }
@@ -558,7 +575,7 @@ final class VoiceCommandService: ObservableObject {
         case .listening, .conversationMode:
             // Strip wake word from transcription (like xmeta does)
             var command = transcription
-            for ww in [wakeWord.lowercased(), "ok vision", "okay vision", "hey vision", "hi vision"] {
+            for ww in [wakeWord.lowercased(), "ok vision", "okay vision", "hey vision", "hi vision"] + SpeechLanguageStore.wakeAliases {
                 if let range = command.lowercased().range(of: ww) {
                     command = String(command[range.upperBound...]).trimmingCharacters(in: .whitespaces)
                     break
@@ -656,7 +673,7 @@ final class VoiceCommandService: ObservableObject {
         let lower = text.lowercased()
         if lower.contains("video") || lower.contains("stream") { return false }
         let stopWords = ["stop", "be quiet", "shut up", "silence", "quiet", "enough", "cancel"]
-        return stopWords.contains { lower.contains($0) }
+        return stopWords.contains { lower.contains($0) } || SpeechLanguageStore.containsStopAlias(lower)
     }
 
     /// True when a wake-word variation sits at (or very near) the START of the transcript — i.e. a
@@ -671,7 +688,7 @@ final class VoiceCommandService: ObservableObject {
             "hey vision", "hi vision",
             "a vision", "heavy vision", "have vision", "obey vision", "oak vision"
         ]
-        for v in variations {
+        for v in variations + SpeechLanguageStore.wakeAliases {
             if let r = lower.range(of: v) {
                 // Characters of speech before the wake word. A little leeway ("uh, ok vision")
                 // is fine; a whole sentence in front of it means it's echo, not a barge-in.
@@ -707,7 +724,7 @@ final class VoiceCommandService: ObservableObject {
             "oak vision"
         ]
 
-        let detected = variations.contains { lowercased.contains($0) }
+        let detected = (variations + SpeechLanguageStore.wakeAliases).contains { lowercased.contains($0) }
         if detected {
             print("[VoiceCommand] Detected wake word in: '\(text)'")
         }
@@ -726,7 +743,7 @@ final class VoiceCommandService: ObservableObject {
             "a vision", "heavy vision", "have vision", "obey vision", "oak vision"
         ]
 
-        for variation in variations {
+        for variation in variations + SpeechLanguageStore.wakeAliases {
             if let range = lowercased.range(of: variation) {
                 let afterWakeWord = String(text[range.upperBound...])
                     .trimmingCharacters(in: .whitespaces)
@@ -768,7 +785,7 @@ final class VoiceCommandService: ObservableObject {
         var command = text
         let wakeWordLower = wakeWord.lowercased()
 
-        for prefix in [wakeWordLower, "hey vision", "ok vision", "okay vision"] {
+        for prefix in [wakeWordLower, "hey vision", "ok vision", "okay vision"] + SpeechLanguageStore.wakeAliases {
             if command.lowercased().hasPrefix(prefix) {
                 command = String(command.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
                 break

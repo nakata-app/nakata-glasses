@@ -155,7 +155,7 @@ struct VoiceSelectionView: View {
     // MARK: - Actions
 
     private func loadVoices() {
-        voices = TTSService.availableVoices(for: "en")
+        voices = TTSService.availableVoicesForActiveLanguage()
     }
 
     private func selectVoice(identifier: String?) {
@@ -166,13 +166,16 @@ struct VoiceSelectionView: View {
         isTestingVoice = true
         testingVoiceId = identifier
 
-        let utterance = AVSpeechUtterance(string: "Hello! This is how I sound. I'm your AI assistant.")
+        let isTurkish = SpeechLanguageStore.shared.languageCodePrefix == "tr"
+        let utterance = AVSpeechUtterance(string: isTurkish
+            ? "Merhaba! Ben böyle konuşuyorum. Ben senin yapay zeka asistanınım."
+            : "Hello! This is how I sound. I'm your AI assistant.")
 
         if let identifier = identifier,
            let voice = AVSpeechSynthesisVoice(identifier: identifier) {
             utterance.voice = voice
         } else {
-            utterance.voice = AVSpeechSynthesisVoice(language: "en-US")
+            utterance.voice = AVSpeechSynthesisVoice(language: SpeechLanguageStore.shared.resolvedLocaleIdentifier)
         }
 
         let synthesizer = AVSpeechSynthesizer()
