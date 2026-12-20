@@ -59,7 +59,7 @@ enum Constants {
         static let websocketPath = "/realtime"
 
         /// Realtime model id (GA). Override in settings for a pinned snapshot.
-        static let modelName = "gpt-realtime"
+        static let modelName = "gpt-realtime-2.1"
 
         /// Default realtime voice.
         static let voice = "marin"

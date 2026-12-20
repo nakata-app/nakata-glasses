@@ -10,8 +10,8 @@
 
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 const PORT = Number.parseInt(process.env.NEON_BRIDGE_PORT ?? "8788", 10);
@@ -175,12 +175,40 @@ function isAuthorized(req: Request): boolean {
 	return bearer === REQUIRED_TOKEN;
 }
 
+function readLocalOpenAIKey(): string {
+	const envKey = (process.env.GLASSES_OPENAI_API_KEY ?? "").trim();
+	if (envKey.startsWith("sk-")) return envKey;
+	const secretPath = join(homedir(), ".nakata", "openai-glasses.env");
+	if (!existsSync(secretPath)) return "";
+	try {
+		const raw = readFileSync(secretPath, "utf8");
+		const match = /^OPENAI_API_KEY=(.+)$/m.exec(raw);
+		return (match?.[1] ?? "").trim().replace(/^['"]|['"]$/g, "");
+	} catch {
+		return "";
+	}
+}
+
+export function isPrivateOrTailscaleIP(rawAddr?: string | null): boolean {
+	if (!rawAddr) return false;
+	const ip = rawAddr.startsWith("::ffff:") ? rawAddr.slice(7) : rawAddr;
+	if (ip === "127.0.0.1" || ip === "::1") return true;
+	const parts = ip.split(".").map((n) => Number.parseInt(n, 10));
+	if (parts.length !== 4 || parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)) return false;
+	const [a, b] = parts as [number, number, number, number];
+	if (a === 10) return true;
+	if (a === 192 && b === 168) return true;
+	if (a === 172 && b >= 16 && b <= 31) return true;
+	if (a === 100 && b >= 64 && b <= 127) return true; // Tailscale CGNAT
+	return false;
+}
+
 if (import.meta.main) {
 	Bun.serve({
 		hostname: HOST,
 		port: PORT,
 		maxRequestBodySize: 25 * 1024 * 1024,
-		async fetch(req: Request): Promise<Response> {
+		async fetch(req: Request, server): Promise<Response> {
 			const url = new URL(req.url);
 			if (req.method === "OPTIONS") return jsonResponse({ ok: true });
 			if (req.method === "GET" && url.pathname === "/health") {
@@ -188,11 +216,32 @@ if (import.meta.main) {
 					ok: true,
 					service: "nakata-neon-glasses-bridge",
 					defaultModel: "gemini-4-neon-low",
+					hasOpenAIBootstrap: Boolean(readLocalOpenAIKey()),
 					models: SUPPORTED_NEON_MODELS.map((m) => m.id),
 				});
 			}
 			if (!isAuthorized(req)) {
 				return jsonResponse({ error: { message: "Unauthorized" } }, 401);
+			}
+			if (req.method === "GET" && url.pathname === "/openai/bootstrap") {
+				if (req.headers.get("x-forwarded-for") || req.headers.get("cf-connecting-ip")) {
+					return jsonResponse({ error: { message: "Direct LAN/Tailscale connection required" } }, 403);
+				}
+				const clientIP = server.requestIP(req)?.address ?? "";
+				if (!isPrivateOrTailscaleIP(clientIP)) {
+					return jsonResponse({ error: { message: "Forbidden outside LAN/Tailscale" } }, 403);
+				}
+				const apiKey = readLocalOpenAIKey();
+				if (!apiKey) {
+					return jsonResponse({ error: { message: "No local OpenAI key in ~/.nakata/openai-glasses.env" } }, 404);
+				}
+				return jsonResponse({
+					ok: true,
+					apiKey,
+					realtimeModel: "gpt-realtime-2.1",
+					chatModel: "gpt-6.3-astra",
+					voice: "marin",
+				});
 			}
 			if (req.method === "GET" && url.pathname === "/v1/models") {
 				return jsonResponse({

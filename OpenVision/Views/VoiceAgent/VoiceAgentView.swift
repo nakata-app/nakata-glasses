@@ -138,36 +138,45 @@ struct VoiceAgentView: View {
         HStack {
             // AI Backend status (or Live Video indicator)
             if viewModel.isLiveVideoMode {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(.red)
-                        .frame(width: 10, height: 10)
-                        .overlay(
-                            Circle()
-                                .stroke(.red.opacity(0.5), lineWidth: 2)
-                                .scaleEffect(1.5)
-                        )
-
-                    Text("LIVE")
-                        .font(.caption.bold())
-                        .foregroundColor(.white)
-
-                    Image(systemName: "video.fill")
-                        .font(.caption)
-                        .foregroundColor(.white)
+                Button {
+                    viewModel.toggleLiveMode()
+                } label: {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(.white)
+                            .frame(width: 8, height: 8)
+                        Text("GPT LIVE")
+                            .font(.caption.bold())
+                            .foregroundColor(.white)
+                        Image(systemName: "waveform")
+                            .font(.caption)
+                            .foregroundColor(.white)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Capsule().fill(.red.opacity(0.85)))
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(
-                    Capsule()
-                        .fill(.red.opacity(0.8))
-                )
             } else {
                 StatusPill(
                     status: settingsManager.settings.backendDisplayName,
                     color: viewModel.agentState == .idle ? .gray : .green,
                     isConnected: viewModel.agentState != .idle && viewModel.agentState != .connecting
                 )
+                if viewModel.canStartLiveMode {
+                    Button {
+                        viewModel.toggleLiveMode()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "waveform")
+                            Text("Live")
+                        }
+                        .font(.caption.bold())
+                        .foregroundColor(.black.opacity(0.9))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(Theme.buttonGradient))
+                    }
+                }
             }
 
             Spacer()
@@ -288,10 +297,10 @@ struct VoiceAgentView: View {
             Group {
                 if viewModel.agentState == .liveVideo {
                     VStack(spacing: 6) {
-                        Text(settingsManager.settings.backendDisplayName)
+                        Text("\(settingsManager.settings.openAIRealtimeModel) · \(settingsManager.settings.openAIRealtimeVoice.capitalized)")
                             .font(.headline)
                             .foregroundColor(Theme.heading)
-                        Text("Say \"stop video\" to exit")
+                        Text("Tap the orb or say \"canlı modu kapat\" to exit")
                             .font(.caption)
                             .foregroundColor(Theme.textSecondary)
                     }

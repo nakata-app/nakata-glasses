@@ -212,7 +212,7 @@ struct AppSettings: Codable, Equatable {
     var openAIAPIKey: String = ""
 
     /// Chat model id. gpt-4o-mini is cheap and supports vision — a good default for testing.
-    var openAIModel: String = "gpt-4o-mini"
+    var openAIModel: String = "gpt-6.3-astra"
 
     /// API base URL. Override to point at any OpenAI-compatible endpoint (OpenRouter, a local
     /// server, Azure-style gateways, etc.). No trailing slash.
@@ -221,11 +221,15 @@ struct AppSettings: Codable, Equatable {
     /// Voice for the OpenAI speech engine (needs an API key; the subscription doesn't cover speech).
     var openAITTSVoice: String = CloudTTSService.openAIDefaultVoice
 
-    /// Realtime model id used for live audio + video mode (GA gpt-realtime).
-    var openAIRealtimeModel: String = "gpt-realtime"
+    /// Realtime model id used for live audio + video mode (GA gpt-realtime-2.1).
+    var openAIRealtimeModel: String = "gpt-realtime-2.1"
 
     /// Voice used by the OpenAI Realtime backend.
     var openAIRealtimeVoice: String = "marin"
+
+    /// When true and OpenAI has an API key, tapping the main orb starts GPT Live (Realtime WebSocket)
+    /// directly instead of Apple STT + TTS.
+    var openAILiveByDefault: Bool = true
 
     // MARK: - Grok Configuration
 

@@ -132,12 +132,40 @@ final class VoiceAgentViewModel: ObservableObject {
         setupMeetingNotesCallbacks()
         startObservingAudioRouteChanges()
         preloadLocalModelIfNeeded()
+        Task { await bootstrapOpenAIFromMacBridgeIfNeeded() }
         // Resume wake-word listening when returning to this screen. onDisappear stops it
         // (e.g. when navigating to Settings), and the one-time .task doesn't re-run on return —
         // so without this, the wake word stayed dead until you tapped the mic button.
         if voiceCommandService.authorizationStatus == .authorized && !voiceCommandService.isListening {
             startWakeWordListening()
         }
+    }
+
+    /// Auto-pulls the local OpenAI GPT Live key from the Mac mini bridge once on LAN/Tailscale so
+    /// the iPhone stores it in iOS Keychain without manual typing, and selects GPT Live ready-to-go.
+    private func bootstrapOpenAIFromMacBridgeIfNeeded() async {
+        guard settingsManager.settings.openAIAPIKey.isEmpty else { return }
+        let candidates = [
+            settingsManager.settings.neonBridgeURL,
+            "http://192.168.0.14:8788",
+            "http://100.84.4.35:8788"
+        ]
+        guard let payload = await OpenAIRealtimeService.fetchBootstrapFromBridge(
+            candidateURLs: candidates,
+            token: settingsManager.settings.neonAuthToken
+        ) else { return }
+
+        settingsManager.settings.openAIAuthMode = .apiKey
+        settingsManager.settings.openAIAPIKey = payload.apiKey
+        settingsManager.settings.openAIRealtimeModel = payload.realtimeModel
+        settingsManager.settings.openAIModel = payload.chatModel
+        settingsManager.settings.openAIRealtimeVoice = payload.voice
+        settingsManager.settings.openAILiveByDefault = true
+        if settingsManager.settings.aiBackend == .neon {
+            settingsManager.settings.aiBackend = .openAI
+        }
+        settingsManager.saveNow()
+        print("[VoiceAgent] ✓ Auto-synced GPT Live key (\(payload.realtimeModel)) from Mac mini bridge")
     }
 
     func onDisappear() {
@@ -297,11 +325,25 @@ final class VoiceAgentViewModel: ObservableObject {
     // MARK: - Session lifecycle
 
     func toggleSession() {
-        if isSessionActive {
+        if isLiveVideoMode {
+            Task { await stopLiveVideoMode() }
+        } else if isSessionActive {
             stopSession()
         } else {
             startSession()
         }
+    }
+
+    func toggleLiveMode() {
+        if isLiveVideoMode {
+            Task { await stopLiveVideoMode() }
+        } else {
+            Task { await startLiveVideoMode() }
+        }
+    }
+
+    var canStartLiveMode: Bool {
+        resolveLiveService() != nil
     }
 
     func startSession() {
@@ -313,6 +355,15 @@ final class VoiceAgentViewModel: ObservableObject {
         // Check configuration
         guard settingsManager.settings.isCurrentBackendConfigured else {
             errorMessage = "Please configure \(settingsManager.settings.aiBackend.displayName) in Settings"
+            return
+        }
+
+        // Direct GPT Live mode: when OpenAI has an API key and Direct Live Voice is enabled,
+        // launch zero-lag Realtime WebSocket voice (+ camera if paired) instead of Apple STT + TTS.
+        if settingsManager.settings.aiBackend == .openAI,
+           settingsManager.settings.isOpenAIAPIAvailable,
+           settingsManager.settings.openAILiveByDefault {
+            Task { await startLiveVideoMode() }
             return
         }
 
@@ -1296,10 +1347,11 @@ final class VoiceAgentViewModel: ObservableObject {
         isLiveVideoMode = true
         agentState = .liveVideo
 
-        print("[VoiceAgent] ✓ Live video mode active - \(label) handling audio + video")
+        print("[VoiceAgent] ✓ Live mode active - \(label) handling audio + video")
 
-        // Announce to user
-        ttsService.speak("Live video mode active")
+        // Subtle tactile + chime cue (never speak TTS into the active Realtime microphone!)
+        HapticFeedback.medium()
+        soundService.playWakeWordSound()
     }
 
     /// Resolve which live-video backend to use, or nil if none is configured.
@@ -1787,6 +1839,8 @@ final class VoiceAgentViewModel: ObservableObject {
                 let lowerText = text.lowercased()
                 let stopKeywords = ["stop video", "stop streaming", "stop live", "end video",
                                    "exit video", "disable video", "stop the video", "end live",
+                                   "canlı modu kapat", "canli modu kapat", "görüşmeyi bitir",
+                                   "gorusmeyi bitir", "bağlantıyı kes",
                                    "स्टॉप", "वीडियो बंद", "बंद करो", "रुको"]
                 if self.isLiveVideoMode && stopKeywords.contains(where: { lowerText.contains($0) }) {
                     print("[VoiceAgent] Stop command detected in transcription: \(text)")

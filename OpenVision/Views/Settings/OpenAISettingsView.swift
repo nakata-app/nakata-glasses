@@ -9,8 +9,15 @@ struct OpenAISettingsView: View {
 
     @State private var authMode: OpenAIAuthMode = .apiKey
     @State private var apiKey: String = ""
-    @State private var model: String = "gpt-4o-mini"
+    @State private var model: String = "gpt-6.3-astra"
     @State private var baseURL: String = "https://api.openai.com/v1"
+    @State private var liveByDefault: Bool = true
+    @State private var realtimeModel: String = "gpt-realtime-2.1"
+    @State private var realtimeVoice: String = "marin"
+    @State private var isSyncingBridge = false
+    @State private var bridgeSyncMessage: String?
+
+    static let liveVoices = ["marin", "cedar", "coral", "sage", "verse", "ash", "ballad", "shimmer"]
 
     // ChatGPT subscription
     @State private var subscriptionModel: String = ChatGPTSubscription.defaultModel
@@ -45,6 +52,9 @@ struct OpenAISettingsView: View {
             apiKey = settingsManager.settings.openAIAPIKey
             model = settingsManager.settings.openAIModel
             baseURL = settingsManager.settings.openAIBaseURL
+            liveByDefault = settingsManager.settings.openAILiveByDefault
+            realtimeModel = settingsManager.settings.openAIRealtimeModel
+            realtimeVoice = settingsManager.settings.openAIRealtimeVoice
             subscriptionModel = settingsManager.settings.openAISubscriptionModel
             isSignedIn = OAuthTokenStore.shared.isSignedIn(ChatGPTSubscription.provider)
         }
@@ -71,16 +81,68 @@ struct OpenAISettingsView: View {
                     .autocapitalization(.none)
                     .autocorrectionDisabled()
             }
+
+            Button {
+                Task { await syncFromMacBridge() }
+            } label: {
+                HStack {
+                    Label("Sync API Key from Mac Bridge", systemImage: "arrow.triangle.2.circlepath")
+                    Spacer()
+                    if isSyncingBridge { ProgressView() }
+                }
+            }
+            .disabled(isSyncingBridge)
+
+            if let bridgeSyncMessage {
+                Text(bridgeSyncMessage)
+                    .font(.caption)
+                    .foregroundColor(apiKey.isEmpty ? .orange : .green)
+            }
         } header: {
             Text("Authentication")
         } footer: {
             if apiKey.isEmpty {
-                Label("Required for OpenAI mode", systemImage: "exclamationmark.triangle.fill")
+                Label("Tap 'Sync API Key from Mac Bridge' on Wi-Fi/Tailscale or paste sk-…", systemImage: "exclamationmark.triangle.fill")
                     .foregroundColor(.orange).font(.caption)
             } else {
-                Label("API key configured", systemImage: "checkmark.circle.fill")
+                Label("API key stored in iOS Keychain (works on Wi-Fi & 5G)", systemImage: "checkmark.circle.fill")
                     .foregroundColor(.green).font(.caption)
             }
+        }
+
+        // GPT Live (Realtime Voice + Vision)
+        Section {
+            Toggle(isOn: $liveByDefault) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Direct GPT Live Voice")
+                    Text("Tapping the main orb starts zero-lag Realtime voice")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+
+            TextField("Realtime Model", text: $realtimeModel)
+                .autocapitalization(.none)
+                .autocorrectionDisabled()
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack {
+                    ForEach(["gpt-realtime-2.1", "gpt-realtime-2.1-mini", "gpt-realtime"], id: \.self) { preset in
+                        Button(preset) { realtimeModel = preset }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                    }
+                }
+            }
+
+            Picker("Live Voice", selection: $realtimeVoice) {
+                ForEach(Self.liveVoices, id: \.self) { v in
+                    Text(v.capitalized).tag(v)
+                }
+            }
+        } header: {
+            Text("GPT Live (Realtime)")
+        } footer: {
+            Text("Streams 24 kHz full-duplex voice (and glasses camera frames when paired) directly over WebSocket with no TTS delay.")
         }
 
         // Model
@@ -90,7 +152,7 @@ struct OpenAISettingsView: View {
                 .autocorrectionDisabled()
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack {
-                    ForEach(["gpt-6-astra", "gpt-5.6-luna", "gpt-5.4-mini", "gpt-4o-mini"], id: \.self) { preset in
+                    ForEach(["gpt-6.3-astra", "gpt-6-astra", "gpt-5.4-mini", "gpt-4o"], id: \.self) { preset in
                         Button(preset) { model = preset }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
@@ -98,9 +160,9 @@ struct OpenAISettingsView: View {
                 }
             }
         } header: {
-            Text("Model")
+            Text("Chat & Photo Model")
         } footer: {
-            Text("e.g. gpt-4o-mini (cheap, supports vision), gpt-4o, or any model your endpoint serves.")
+            Text("Used for one-shot photo Q&A, meeting summaries, and tool calls when Direct GPT Live is off.")
         }
 
         // Endpoint (for OpenAI-compatible servers)
@@ -222,14 +284,43 @@ struct OpenAISettingsView: View {
         }
     }
 
+    private func syncFromMacBridge() async {
+        isSyncingBridge = true
+        bridgeSyncMessage = nil
+        defer { isSyncingBridge = false }
+        let candidates = [
+            settingsManager.settings.neonBridgeURL,
+            "http://192.168.0.14:8788",
+            "http://100.84.4.35:8788"
+        ]
+        if let payload = await OpenAIRealtimeService.fetchBootstrapFromBridge(
+            candidateURLs: candidates,
+            token: settingsManager.settings.neonAuthToken
+        ) {
+            apiKey = payload.apiKey
+            realtimeModel = payload.realtimeModel
+            model = payload.chatModel
+            realtimeVoice = payload.voice
+            liveByDefault = true
+            saveSettings()
+            bridgeSyncMessage = "Synced GPT Live key (\(payload.realtimeModel) · \(payload.voice))"
+        } else {
+            bridgeSyncMessage = "Could not reach Mac mini bridge on 192.168.0.14:8788 or 100.84.4.35:8788"
+        }
+    }
+
     private func saveSettings() {
         settingsManager.settings.openAIAuthMode = authMode
         settingsManager.settings.openAIAPIKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
-        settingsManager.settings.openAIModel = trimmedModel.isEmpty ? "gpt-4o-mini" : trimmedModel
+        settingsManager.settings.openAIModel = trimmedModel.isEmpty ? "gpt-6.3-astra" : trimmedModel
         var url = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         if url.hasSuffix("/") { url.removeLast() }
         settingsManager.settings.openAIBaseURL = url.isEmpty ? "https://api.openai.com/v1" : url
+        settingsManager.settings.openAILiveByDefault = liveByDefault
+        let trimmedLiveModel = realtimeModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        settingsManager.settings.openAIRealtimeModel = trimmedLiveModel.isEmpty ? "gpt-realtime-2.1" : trimmedLiveModel
+        settingsManager.settings.openAIRealtimeVoice = realtimeVoice.isEmpty ? "marin" : realtimeVoice
         let trimmedSubscriptionModel = subscriptionModel.trimmingCharacters(in: .whitespacesAndNewlines)
         settingsManager.settings.openAISubscriptionModel = trimmedSubscriptionModel.isEmpty
             ? ChatGPTSubscription.defaultModel : trimmedSubscriptionModel

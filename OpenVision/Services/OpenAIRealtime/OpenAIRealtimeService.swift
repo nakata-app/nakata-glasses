@@ -240,11 +240,11 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
 
     private func buildSystemPrompt() -> String {
         var prompt = """
-        You are a helpful AI assistant integrated with smart glasses. You can see what the user sees through their glasses camera.
-
-        Keep responses concise and conversational - the user is wearing glasses and expects quick, natural interactions.
-
-        If the user asks you to do something beyond your capabilities, explain what you can help with instead.
+        You are Nakata, a real-time AI voice and vision assistant integrated into Ray-Ban Meta Gen 3 smart glasses.
+        Speak naturally, concisely (1-3 short sentences unless asked for detail), and promptly in the user's language (default to natural, sharp native Turkish using informal 'sen' if ambiguous — never stiff or translationese).
+        Never read out markdown, bullet lists, URLs, or formatting symbols.
+        When camera frames are attached in the conversation, use them directly to describe what the user is looking at.
+        FULL-DUPLEX BARGE-IN: the instant the user interrupts, says 'dur'/'bekle'/'sus'/'stop', or changes topic, stop immediately and answer the new utterance.
         """
 
         let userPrompt = settings.userPrompt
@@ -265,7 +265,10 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
     // MARK: - Send Audio
 
     func sendAudio(data: Data) {
-        guard connectionState.isUsable, !isModelSpeaking else { return }
+        // When wearing Bluetooth glasses/headphones there is no speaker-to-mic acoustic feedback,
+        // so keep streaming mic audio during replies to enable instant server-VAD barge-in.
+        let allowFullDuplex = AudioSessionManager.shared.isBluetoothHFPActive
+        guard connectionState.isUsable, (!isModelSpeaking || allowFullDuplex) else { return }
 
         let message: [String: Any] = [
             "type": "input_audio_buffer.append",
@@ -407,6 +410,45 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
         onConnectionStateChanged?(connectionState)
         closeWebSocket()
         onDisconnected?()
+    }
+
+    // MARK: - Mac mini LAN/Tailscale Key Bootstrap
+
+    struct BootstrapPayload {
+        let apiKey: String
+        let realtimeModel: String
+        let chatModel: String
+        let voice: String
+    }
+
+    /// Pulls the local OpenAI key from the Mac mini bridge (`GET /openai/bootstrap`, LAN/Tailscale only)
+    /// into the iPhone's encrypted Keychain so the user never has to type a 164-char `sk-proj-...` key.
+    nonisolated static func fetchBootstrapFromBridge(candidateURLs: [String], token: String) async -> BootstrapPayload? {
+        var seen = Set<String>()
+        for raw in candidateURLs {
+            guard let root = BackendURL.root(from: raw), seen.insert(root.absoluteString).inserted else { continue }
+            var req = URLRequest(url: root.appendingPathComponent("openai/bootstrap"))
+            req.timeoutInterval = 3.0
+            let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedToken.isEmpty {
+                req.setValue("Bearer \(trimmedToken)", forHTTPHeaderField: "Authorization")
+            }
+            do {
+                let (data, resp) = try await URLSession.shared.data(for: req)
+                guard (resp as? HTTPURLResponse)?.statusCode == 200,
+                      let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let key = json["apiKey"] as? String, key.hasPrefix("sk-") else { continue }
+                return BootstrapPayload(
+                    apiKey: key,
+                    realtimeModel: (json["realtimeModel"] as? String) ?? "gpt-realtime-2.1",
+                    chatModel: (json["chatModel"] as? String) ?? "gpt-6.3-astra",
+                    voice: (json["voice"] as? String) ?? "marin"
+                )
+            } catch {
+                continue
+            }
+        }
+        return nil
     }
 }
 
