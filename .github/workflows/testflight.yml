@@ -89,7 +89,7 @@ jobs:
 
       - name: Upload build log on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: xcodebuild-logs
           path: DerivedData/Logs/Build/*.xcactivitylog
@@ -136,7 +136,7 @@ jobs:
 
       - name: Upload .ipa artifact
         if: ${{ env.HAS_ASC != '' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: nakata-glasses-ipa
           path: ${{ runner.temp }}/export/*.ipa
