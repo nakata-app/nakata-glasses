@@ -133,6 +133,9 @@ final class VoiceAgentViewModel: ObservableObject {
         startObservingAudioRouteChanges()
         preloadLocalModelIfNeeded()
         Task { await bootstrapOpenAIFromMacBridgeIfNeeded() }
+        GlassesButtonService.shared.start { [weak self] in
+            self?.toggleSession()
+        }
         // Resume wake-word listening when returning to this screen. onDisappear stops it
         // (e.g. when navigating to Settings), and the one-time .task doesn't re-run on return —
         // so without this, the wake word stayed dead until you tapped the mic button.
