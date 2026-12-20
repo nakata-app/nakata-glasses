@@ -238,7 +238,7 @@ if (import.meta.main) {
 				return jsonResponse({
 					ok: true,
 					apiKey,
-					realtimeModel: "gpt-realtime-2.1",
+					realtimeModel: "gpt-realtime-2.1-mini",
 					chatModel: "gpt-6.3-astra",
 					voice: "marin",
 				});

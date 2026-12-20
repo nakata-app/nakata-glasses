@@ -440,7 +440,7 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
                       let key = json["apiKey"] as? String, key.hasPrefix("sk-") else { continue }
                 return BootstrapPayload(
                     apiKey: key,
-                    realtimeModel: (json["realtimeModel"] as? String) ?? "gpt-realtime-2.1",
+                    realtimeModel: (json["realtimeModel"] as? String) ?? "gpt-realtime-2.1-mini",
                     chatModel: (json["chatModel"] as? String) ?? "gpt-6.3-astra",
                     voice: (json["voice"] as? String) ?? "marin"
                 )
