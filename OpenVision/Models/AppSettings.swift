@@ -5,6 +5,8 @@ import Foundation
 
 /// The type of AI backend to use
 enum AIBackendType: String, Codable, CaseIterable {
+    // Order = order in "Choose Your AI": Gemini Neon (OAuth) is the glasses default.
+    case neon = "neon"
     case openClaw = "openclaw"
     case geminiLive = "gemini_live"
     case openAI = "openai"
@@ -12,9 +14,16 @@ enum AIBackendType: String, Codable, CaseIterable {
     case hermes = "hermes"
     case appleFoundation = "apple_foundation"
     case localGemma = "local_gemma"
+    case claude = "claude"
+    case ollama = "ollama"
+    case nakata = "nakata"
 
     var displayName: String {
         switch self {
+        case .neon: return "Gemini Neon (OAuth)"
+        case .claude: return "Claude"
+        case .ollama: return "Ollama"
+        case .nakata: return "Nakata Gateway"
         case .openClaw: return "OpenClaw"
         case .geminiLive: return "Gemini Live"
         case .openAI: return "OpenAI"
@@ -27,6 +36,14 @@ enum AIBackendType: String, Codable, CaseIterable {
 
     var description: String {
         switch self {
+        case .neon:
+            return "Google AI Pro OAuth via Mac bridge — fast vision + reasoning (Neon Low/Medium/High)"
+        case .claude:
+            return "Anthropic Claude Sonnet/Opus 5.5 & Fable — cloud text + vision + tools"
+        case .ollama:
+            return "Local / Tailscale Ollama vision models (Gemma 4, Qwen-VL, Llama Vision)"
+        case .nakata:
+            return "Mac mini Nakata agent gateway — full workspace tools & memory (text only)"
         case .openClaw:
             return "Wake word activation, 56+ tools, task execution"
         case .geminiLive:
@@ -46,6 +63,10 @@ enum AIBackendType: String, Codable, CaseIterable {
 
     var icon: String {
         switch self {
+        case .neon: return "sparkle.magnifyingglass"
+        case .claude: return "brain.head.profile"
+        case .ollama: return "desktopcomputer"
+        case .nakata: return "network"
         case .openClaw: return "terminal"
         case .geminiLive: return "waveform"
         case .openAI: return "sparkles"
@@ -163,7 +184,7 @@ struct AppSettings: Codable, Equatable {
     // MARK: - AI Backend Selection
 
     /// Which AI backend to use
-    var aiBackend: AIBackendType = .openClaw
+    var aiBackend: AIBackendType = .neon
 
     // MARK: - OpenClaw Configuration
 
@@ -239,6 +260,36 @@ struct AppSettings: Codable, Equatable {
 
     /// The server's API_SERVER_KEY. It grants Hermes' tools, terminal included.
     var hermesAPIKey: String = ""
+
+    // MARK: - Gemini Neon (OAuth bridge) Configuration
+
+    /// Mac mini bridge (bridge/neon-glasses-bridge.ts), e.g. "http://100.x.y.z:8788" over Tailscale.
+    var neonBridgeURL: String = "http://localhost:8788"
+
+    /// Bridge model id (gemini-4-neon-low / -medium / -high, gemini-4-carbon-medium, gemini-helium...).
+    var neonModel: String = "gemini-4-neon-low"
+
+    /// Optional bearer token when the bridge is started with NEON_BRIDGE_TOKEN.
+    var neonAuthToken: String = ""
+
+    // MARK: - Claude Configuration
+
+    var claudeAPIKey: String = ""
+    var claudeModel: String = "claude-sonnet-5-5"
+    var claudeBaseURL: String = "https://api.anthropic.com"
+
+    // MARK: - Ollama Configuration
+
+    /// Local, LAN or Tailscale Ollama server. The key is optional.
+    var ollamaBaseURL: String = "http://localhost:11434"
+    var ollamaModel: String = "gemma4:latest"
+    var ollamaAPIKey: String = ""
+
+    // MARK: - Nakata Gateway Configuration
+
+    var nakataServerURL: String = ""
+    var nakataAuthToken: String = ""
+    var nakataProfile: String = "default"
 
     // MARK: - Web Search
 
@@ -351,7 +402,7 @@ struct AppSettings: Codable, Equatable {
     /// Whether OpenAI is configured (API key, or signed in to a ChatGPT subscription)
     var isOpenAIConfigured: Bool {
         switch openAIAuthMode {
-        case .apiKey: return isOpenAIAPIKeyConfigured
+        case .apiKey: return isOpenAIAPIKeyConfigured || isOpenAIKeylessGatewayConfigured
         case .chatGPTSubscription: return OAuthTokenStore.shared.isSignedIn(ChatGPTSubscription.provider)
         }
     }
@@ -364,6 +415,11 @@ struct AppSettings: Codable, Equatable {
 
     private var isOpenAIAPIKeyConfigured: Bool {
         !openAIAPIKey.isEmpty && !openAIBaseURL.isEmpty
+    }
+
+    /// A custom OpenAI-compatible base URL (local gateway, LAN server) works without a key.
+    private var isOpenAIKeylessGatewayConfigured: Bool {
+        !openAIBaseURL.isEmpty && !openAIBaseURL.lowercased().contains("api.openai.com")
     }
 
     /// Whether Grok is configured (API key, or signed in to SuperGrok)
@@ -390,6 +446,26 @@ struct AppSettings: Codable, Equatable {
         localGemmaModelReady
     }
 
+    /// Whether the Gemini Neon bridge URL and model are set (the token is optional on Tailscale/LAN)
+    var isNeonConfigured: Bool {
+        NeonService.normalizedBaseURL(from: neonBridgeURL) != nil
+            && !neonModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var isClaudeConfigured: Bool {
+        !claudeAPIKey.isEmpty && !claudeBaseURL.isEmpty
+    }
+
+    /// Ollama needs a reachable URL and a model; the API key is optional.
+    var isOllamaConfigured: Bool {
+        OllamaService.normalizedBaseURL(from: ollamaBaseURL) != nil
+            && !ollamaModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var isNakataConfigured: Bool {
+        NakataService.normalizedBaseURL(from: nakataServerURL) != nil && !nakataAuthToken.isEmpty
+    }
+
     /// Whether the currently selected backend is configured
     var isCurrentBackendConfigured: Bool {
         switch aiBackend {
@@ -400,6 +476,10 @@ struct AppSettings: Codable, Equatable {
         case .hermes: return isHermesConfigured
         case .appleFoundation: return true   // OS-managed; availability checked at connect
         case .localGemma: return isLocalGemmaConfigured
+        case .neon: return isNeonConfigured
+        case .claude: return isClaudeConfigured
+        case .ollama: return isOllamaConfigured
+        case .nakata: return isNakataConfigured
         }
     }
 

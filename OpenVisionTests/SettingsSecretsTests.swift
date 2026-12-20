@@ -11,6 +11,9 @@ final class SettingsSecretsTests: XCTestCase {
         XCTAssertEqual(Set(accounts).count, accounts.count, "one Keychain account per field")
         XCTAssertTrue(accounts.contains("hermesAPIKey"))
         XCTAssertTrue(accounts.contains("telemetryPassword"))
+        for account in ["neonAuthToken", "claudeAPIKey", "ollamaAPIKey", "nakataAuthToken"] {
+            XCTAssertTrue(accounts.contains(account), account)
+        }
     }
 
     func testFileIsWrittenWithoutSecrets() throws {

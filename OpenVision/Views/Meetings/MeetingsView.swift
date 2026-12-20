@@ -14,7 +14,7 @@ struct MeetingsView: View {
     /// (Hermes, OpenClaw), which don't do one-off text.
     private var summaryWriter: String {
         let backend = settingsManager.settings.aiBackend
-        return [.hermes, .openClaw].contains(backend) ? "Apple Intelligence" : backend.displayName
+        return [.hermes, .openClaw, .nakata].contains(backend) ? "Apple Intelligence" : backend.displayName
     }
 
     private var isSearching: Bool { !searchText.trimmingCharacters(in: .whitespaces).isEmpty }

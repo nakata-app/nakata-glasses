@@ -63,6 +63,10 @@ enum AIBackendRegistry {
         case .hermes: return HermesService.shared
         case .appleFoundation: return AppleFoundationService.shared
         case .localGemma: return GemmaLocalService.shared
+        case .neon: return NeonService.shared
+        case .claude: return ClaudeService.shared
+        case .ollama: return OllamaService.shared
+        case .nakata: return NakataService.shared
         }
     }
 

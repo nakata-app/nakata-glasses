@@ -23,7 +23,7 @@ enum MeetingSummarizer {
     /// Intelligence, MLX) can't run in the background, and Hermes and OpenClaw fall back to Apple.
     static var needsForeground: Bool {
         let backend = AIBackendRegistry.backend(for: SettingsManager.shared.settings.aiBackend)
-        return backend.textContextTokens != nil || [.hermes, .openClaw].contains(backend.backendType)
+        return backend.textContextTokens != nil || [.hermes, .openClaw, .nakata].contains(backend.backendType)
     }
 
     /// The summary and the name of the model that wrote it.

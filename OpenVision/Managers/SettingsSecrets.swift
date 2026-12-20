@@ -22,6 +22,10 @@ enum SettingsSecrets {
         ("keenableAPIKey", \.keenableAPIKey),
         ("telemetryToken", \.telemetryToken),
         ("telemetryPassword", \.telemetryPassword),
+        ("neonAuthToken", \.neonAuthToken),
+        ("claudeAPIKey", \.claudeAPIKey),
+        ("ollamaAPIKey", \.ollamaAPIKey),
+        ("nakataAuthToken", \.nakataAuthToken),
     ]
 
     /// What the Keychain said about one account: a value, nothing stored, or no answer (it can't

@@ -88,6 +88,15 @@ struct OpenAISettingsView: View {
             TextField("Model", text: $model)
                 .autocapitalization(.none)
                 .autocorrectionDisabled()
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack {
+                    ForEach(["gpt-6-astra", "gpt-5.6-luna", "gpt-5.4-mini", "gpt-4o-mini"], id: \.self) { preset in
+                        Button(preset) { model = preset }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                    }
+                }
+            }
         } header: {
             Text("Model")
         } footer: {

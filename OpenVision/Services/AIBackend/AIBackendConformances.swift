@@ -42,7 +42,7 @@ extension OpenAIService: AIBackend {
             var request = URLRequest(url: url)
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+            if !apiKey.isEmpty { request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization") }
             request.httpBody = body
             request.timeoutInterval = 120
             return try await CloudChat.dataWithRetry(for: request)
@@ -82,6 +82,29 @@ extension HermesService: AIBackend {
 }
 
 // MARK: - Local Gemma (MLX)
+
+// MARK: - Gemini Neon (OAuth bridge), Claude, Ollama, Nakata Gateway
+
+extension NeonService: AIBackend {
+    var backendType: AIBackendType { .neon }
+    var supportsImageInput: Bool { true }
+}
+
+extension ClaudeService: AIBackend {
+    var backendType: AIBackendType { .claude }
+    var supportsImageInput: Bool { true }
+}
+
+extension OllamaService: AIBackend {
+    var backendType: AIBackendType { .ollama }
+    var supportsImageInput: Bool { true }
+}
+
+/// Text only: the gateway has no image channel, and it is an agent with its own session, so it
+/// does no one-off text (meeting summaries fall back to Apple Intelligence like Hermes).
+extension NakataService: AIBackend {
+    var backendType: AIBackendType { .nakata }
+}
 
 extension GemmaLocalService: AIBackend {
     var backendType: AIBackendType { .localGemma }

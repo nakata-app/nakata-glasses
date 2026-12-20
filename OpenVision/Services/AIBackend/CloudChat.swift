@@ -65,7 +65,15 @@ enum CloudChat {
                 "messages": messages,
             ]
             if offerTools { body["tools"] = tools }
-            if let maxTokens { body["max_tokens"] = maxTokens }
+            if let maxTokens {
+                // Reasoning models (gpt-6-astra, gpt-5.x, o-series) reject max_tokens and spend part
+                // of the budget on reasoning, so give them a floor that still leaves room to answer.
+                if isReasoningModel(model) {
+                    body["max_completion_tokens"] = max(maxTokens, 2048)
+                } else {
+                    body["max_tokens"] = maxTokens
+                }
+            }
             let (data, response) = try await send(try JSONSerialization.data(withJSONObject: body))
             guard let http = response as? HTTPURLResponse else { throw CloudChatError.noResponse(label) }
             guard (200...299).contains(http.statusCode) else {
@@ -98,6 +106,12 @@ enum CloudChat {
     }
 
     // MARK: - Prompt
+
+    /// True for models that use max_completion_tokens instead of max_tokens.
+    nonisolated static func isReasoningModel(_ model: String) -> Bool {
+        let id = model.lowercased().split(separator: "/").last.map(String.init) ?? model.lowercased()
+        return ["gpt-6", "gpt-5", "o1", "o3", "o4"].contains { id.hasPrefix($0) }
+    }
 
     static func systemPrompt() -> String {
         // Keep replies short — they're spoken aloud. Append the user's custom instructions.

@@ -234,7 +234,7 @@ final class VoiceAgentViewModel: ObservableObject {
                         await OpenClawService.shared.disconnect()
                     case .geminiLive:
                         await GeminiLiveService.shared.disconnect()
-                    case .openAI, .grok, .hermes:
+                    case .openAI, .grok, .hermes, .neon, .claude, .ollama, .nakata:
                         break   // stateless HTTP — nothing to disconnect
                     case .appleFoundation:
                         break   // OS-managed — nothing to disconnect
@@ -322,6 +322,20 @@ final class VoiceAgentViewModel: ObservableObject {
                 case .hermes:
                     try await HermesService.shared.connect()
                     // Stateless HTTP to the user's Hermes server — photos on demand like OpenAI.
+
+                case .neon:
+                    try await NeonService.shared.connect()
+                    // Stateless HTTP to the Mac bridge — photos are captured on-demand like OpenAI.
+
+                case .claude:
+                    try await ClaudeService.shared.connect()
+
+                case .ollama:
+                    try await OllamaService.shared.connect()
+
+                case .nakata:
+                    try await NakataService.shared.connect()
+                    // Text-only agent gateway.
 
                 case .appleFoundation:
                     try await AppleFoundationService.shared.connect()
@@ -430,7 +444,7 @@ final class VoiceAgentViewModel: ObservableObject {
                 await OpenClawService.shared.disconnect()
             case .geminiLive:
                 await GeminiLiveService.shared.disconnect()
-            case .openAI, .grok:
+            case .openAI, .grok, .neon, .claude, .ollama, .nakata:
                 break   // stateless HTTP — nothing to disconnect
             case .hermes:
                 // Stop the gateway turn too, or the next request finds it still running.
@@ -494,7 +508,7 @@ final class VoiceAgentViewModel: ObservableObject {
             switch settingsManager.settings.aiBackend {
             case .openClaw: await OpenClawService.shared.interrupt()
             case .geminiLive: await GeminiLiveService.shared.interrupt()
-            case .openAI, .grok: break   // single request/response — nothing to interrupt
+            case .openAI, .grok, .neon, .claude, .ollama, .nakata: break   // single request/response — nothing to interrupt
             case .hermes: await HermesGatewayClient.shared.interrupt()   // no-op in API-key mode
             case .appleFoundation: AppleFoundationService.shared.interrupt()
             case .localGemma: GemmaLocalService.shared.interrupt()
@@ -713,7 +727,7 @@ final class VoiceAgentViewModel: ObservableObject {
                     await OpenClawService.shared.interrupt()
                 case .geminiLive:
                     await GeminiLiveService.shared.interrupt()
-                case .openAI, .grok:
+                case .openAI, .grok, .neon, .claude, .ollama, .nakata:
                     break   // single request/response — nothing to interrupt
                 case .hermes:
                     await HermesGatewayClient.shared.interrupt()   // no-op in API-key mode
@@ -1021,6 +1035,12 @@ final class VoiceAgentViewModel: ObservableObject {
         lastProcessedCommand = command
         lastProcessedAt = now
 
+        // "Neon'a geç", "switch to claude" ... swaps the AI backend by voice.
+        if await handleModelSwitchCommand(command) {
+            agentState = isSessionActive ? .listening : .idle
+            return
+        }
+
         // Face recognition on CLOUD backends: classify via the on-device model (if loaded) up front.
         // On the Local backend we DON'T do this — routing is merged into the single generation below
         // so we never run two Gemma generations per command (memory/jetsam).
@@ -1061,7 +1081,7 @@ final class VoiceAgentViewModel: ObservableObject {
             // OpenAI, Grok and Hermes are plain request/response with no session to keep "thinking" alive —
             // restore the listening state inline. The others restore via their callbacks.
             // (Not while the reply is playing: speech ending restores it.)
-            if [.openAI, .grok, .hermes].contains(backend.backendType),
+            if [.openAI, .grok, .hermes, .neon, .claude, .ollama, .nakata].contains(backend.backendType),
                !ttsService.isSpeaking, !NeuralSpeech.isAnySpeaking {
                 agentState = isSessionActive ? .listening : .idle
             }
@@ -2006,6 +2026,61 @@ final class VoiceAgentViewModel: ObservableObject {
         } else {
             ttsService.speak(text)
         }
+    }
+
+    /// Spoken model switching ("neon high'a geç", "switch to claude"). Returns true when the
+    /// utterance was a switch request and has been handled.
+    private func handleModelSwitchCommand(_ command: String) async -> Bool {
+        guard let request = ModelSwitchCommand.parse(command) else { return false }
+        let turkish = SpeechLanguageStore.shared.languageCodePrefix == "tr"
+        let previous = settingsManager.settings.aiBackend
+
+        var updated = settingsManager.settings
+        updated.aiBackend = request.backend
+        if let model = request.model {
+            switch request.backend {
+            case .neon: updated.neonModel = model
+            case .claude: updated.claudeModel = model
+            case .openAI:
+                if updated.openAIAuthMode == .chatGPTSubscription {
+                    updated.openAISubscriptionModel = model
+                } else {
+                    updated.openAIModel = model
+                }
+            default: break
+            }
+        }
+        guard updated.isCurrentBackendConfigured else {
+            speakNotice(turkish
+                ? "\(request.label) henüz kurulu değil. Ayarlardan ekleyebilirsin."
+                : "\(request.label) isn't set up yet. You can add it in Settings.")
+            return true
+        }
+
+        if previous != request.backend {
+            switch previous {
+            case .openClaw: await OpenClawService.shared.disconnect()
+            case .geminiLive: await GeminiLiveService.shared.disconnect()
+            default: break
+            }
+        }
+        settingsManager.settings = updated
+        settingsManager.saveNow()
+
+        if previous != request.backend {
+            switch request.backend {
+            case .geminiLive:
+                try? await GeminiLiveService.shared.connect()
+                if glassesManager.isRegistered && !glassesManager.isStreaming {
+                    await glassesManager.startStreaming()
+                }
+            case .openClaw:
+                try? await OpenClawService.shared.connect()
+            default: break
+            }
+        }
+        speakNotice(turkish ? "\(request.label) modeline geçtim." : "Switched to \(request.label).")
+        return true
     }
 
     private func waitForSpeechToFinish(timeout: TimeInterval) async {

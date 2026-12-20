@@ -43,11 +43,21 @@ struct AIBackendSettingsView: View {
             } header: {
                 Text("Choose Your AI")
             } footer: {
-                Text("OpenClaw offers more tools and privacy. Gemini Live has lower latency.")
+                Text("Gemini Neon (OAuth) is fastest for glasses vision. OpenClaw offers more tools and privacy; Gemini Live has lower latency.")
             }
 
             // Backend Configuration Links
             Section {
+                NavigationLink {
+                    NeonSettingsView()
+                } label: {
+                    HStack {
+                        Label("Gemini Neon (OAuth) Settings", systemImage: "sparkle.magnifyingglass")
+                        Spacer()
+                        configurationBadge(configured: settingsManager.settings.isNeonConfigured)
+                    }
+                }
+
                 NavigationLink {
                     OpenClawSettingsView()
                 } label: {
@@ -115,6 +125,36 @@ struct AIBackendSettingsView: View {
                         Label("Local Models", systemImage: "cpu")
                         Spacer()
                         configurationBadge(configured: settingsManager.settings.isLocalGemmaConfigured)
+                    }
+                }
+
+                NavigationLink {
+                    ClaudeSettingsView()
+                } label: {
+                    HStack {
+                        Label("Claude Settings", systemImage: "brain.head.profile")
+                        Spacer()
+                        configurationBadge(configured: settingsManager.settings.isClaudeConfigured)
+                    }
+                }
+
+                NavigationLink {
+                    OllamaSettingsView()
+                } label: {
+                    HStack {
+                        Label("Ollama Settings", systemImage: "desktopcomputer")
+                        Spacer()
+                        configurationBadge(configured: settingsManager.settings.isOllamaConfigured)
+                    }
+                }
+
+                NavigationLink {
+                    NakataSettingsView()
+                } label: {
+                    HStack {
+                        Label("Nakata Gateway Settings", systemImage: "network")
+                        Spacer()
+                        configurationBadge(configured: settingsManager.settings.isNakataConfigured)
                     }
                 }
             } header: {
