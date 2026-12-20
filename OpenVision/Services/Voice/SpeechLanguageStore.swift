@@ -28,7 +28,7 @@ final class SpeechLanguageStore: ObservableObject {
     static let didChangeNotification = Notification.Name("ov.speechLanguageDidChange")
 
     /// Wake phrases recognized in addition to the user's configured wake word.
-    static let wakeAliases = ["ok vision", "hey vision", "ok nakata", "hey nakata", "tamam nakata", "okey vision", "okey nakata"]
+    static let wakeAliases = ["ok vision", "hey vision", "ok nakata", "hey nakata", "tamam nakata", "okey vision", "okey nakata", "nakata"]
 
     /// Stop words (Turkish + English) matched as whole words next to a wake phrase.
     static let stopAliases = ["stop", "dur", "sus", "iptal"]
