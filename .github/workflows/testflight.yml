@@ -72,6 +72,7 @@ jobs:
           restore-keys: spm-${{ runner.os }}-
 
       - name: Build for testing (unsigned)
+        if: ${{ env.HAS_ASC == '' }}
         run: |
           set -o pipefail
           xcodebuild build-for-testing \

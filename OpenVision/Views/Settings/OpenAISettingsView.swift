@@ -12,7 +12,7 @@ struct OpenAISettingsView: View {
     @State private var model: String = "gpt-6.3-astra"
     @State private var baseURL: String = "https://api.openai.com/v1"
     @State private var liveByDefault: Bool = true
-    @State private var realtimeModel: String = "gpt-realtime-2.1-mini"
+    @State private var realtimeModel: String = "gpt-realtime-2.1"
     @State private var realtimeVoice: String = "marin"
     @State private var isSyncingBridge = false
     @State private var bridgeSyncMessage: String?
@@ -126,7 +126,7 @@ struct OpenAISettingsView: View {
                 .autocorrectionDisabled()
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack {
-                    ForEach(["gpt-realtime-2.1-mini", "gpt-realtime-2.1", "gpt-realtime"], id: \.self) { preset in
+                    ForEach(["gpt-realtime-2.1", "gpt-realtime-2.1-mini", "gpt-realtime"], id: \.self) { preset in
                         Button(preset) { realtimeModel = preset }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
@@ -319,7 +319,7 @@ struct OpenAISettingsView: View {
         settingsManager.settings.openAIBaseURL = url.isEmpty ? "https://api.openai.com/v1" : url
         settingsManager.settings.openAILiveByDefault = liveByDefault
         let trimmedLiveModel = realtimeModel.trimmingCharacters(in: .whitespacesAndNewlines)
-        settingsManager.settings.openAIRealtimeModel = trimmedLiveModel.isEmpty ? "gpt-realtime-2.1-mini" : trimmedLiveModel
+        settingsManager.settings.openAIRealtimeModel = trimmedLiveModel.isEmpty ? "gpt-realtime-2.1" : trimmedLiveModel
         settingsManager.settings.openAIRealtimeVoice = realtimeVoice.isEmpty ? "marin" : realtimeVoice
         let trimmedSubscriptionModel = subscriptionModel.trimmingCharacters(in: .whitespacesAndNewlines)
         settingsManager.settings.openAISubscriptionModel = trimmedSubscriptionModel.isEmpty

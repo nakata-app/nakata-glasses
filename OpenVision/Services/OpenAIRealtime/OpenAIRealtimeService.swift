@@ -195,11 +195,21 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
 
     // MARK: - Session setup
 
-    /// Configure the session: PCM16 in/out at 24 kHz, server VAD turn-taking, audio output with a
-    /// voice, and input transcription so spoken "stop video" commands surface as text.
+    /// Configure the session: PCM16 in/out at 24 kHz, near-field Bluetooth mic noise reduction,
+    /// server VAD turn-taking, audio output with a voice, and language-pinned gpt-4o-transcribe.
     private func sendSessionUpdate() async throws {
         let voice = settings.openAIRealtimeVoice.isEmpty
             ? Constants.OpenAIRealtime.voice : settings.openAIRealtimeVoice
+        let lang = SpeechLanguageStore.shared.languageCodePrefix
+        var transcription: [String: Any] = [
+            "model": "gpt-4o-transcribe"
+        ]
+        if lang == "tr" || lang == "en" {
+            transcription["language"] = lang
+        }
+        if lang == "tr" {
+            transcription["prompt"] = "Türkçe günlük konuşma. Özel isimler: Nakata, Ray-Ban, Spotify, WhatsApp, Instagram."
+        }
 
         let session: [String: Any] = [
             "type": "session.update",
@@ -213,17 +223,18 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
                             "type": "audio/pcm",
                             "rate": inputSampleRate
                         ],
+                        "noise_reduction": [
+                            "type": "near_field"
+                        ],
                         "turn_detection": [
                             "type": "server_vad",
-                            "threshold": 0.5,
+                            "threshold": 0.55,
                             "prefix_padding_ms": 300,
-                            "silence_duration_ms": 500,
+                            "silence_duration_ms": 600,
                             "create_response": true,
                             "interrupt_response": true
                         ],
-                        "transcription": [
-                            "model": "gpt-4o-mini-transcribe"
-                        ]
+                        "transcription": transcription
                     ],
                     "output": [
                         "format": [
@@ -240,8 +251,9 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
 
     private func buildSystemPrompt() -> String {
         var prompt = """
-        You are Nakata, a real-time AI voice and vision assistant integrated into Ray-Ban Meta Gen 3 smart glasses.
-        Speak naturally, concisely (1-3 short sentences unless asked for detail), and promptly in the user's language (default to natural, sharp native Turkish using informal 'sen' if ambiguous — never stiff or translationese).
+        You are Nakata, a sharp, high-IQ real-time AI voice and vision assistant integrated into Ray-Ban Meta Gen 3 smart glasses.
+        PRIMARY LANGUAGE & BLUETOOTH MIC PRIOR: The user's primary language is Turkish (tr-TR) spoken through a narrowband Bluetooth smart-glasses microphone. Always interpret ambiguous or muffled speech as natural Turkish words rather than guessing foreign languages, unless the user clearly speaks a full sentence in English.
+        Reply in natural, fluent, street-smart native Turkish using informal 'sen' (never robotic, childish, or translationese). Keep spoken answers crisp (1-3 sentences unless asked for depth).
         Never read out markdown, bullet lists, URLs, or formatting symbols.
         When camera frames are attached in the conversation, use them directly to describe what the user is looking at.
         FULL-DUPLEX BARGE-IN: the instant the user interrupts, says 'dur'/'bekle'/'sus'/'stop', or changes topic, stop immediately and answer the new utterance.
@@ -440,7 +452,7 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
                       let key = json["apiKey"] as? String, key.hasPrefix("sk-") else { continue }
                 return BootstrapPayload(
                     apiKey: key,
-                    realtimeModel: (json["realtimeModel"] as? String) ?? "gpt-realtime-2.1-mini",
+                    realtimeModel: (json["realtimeModel"] as? String) ?? "gpt-realtime-2.1",
                     chatModel: (json["chatModel"] as? String) ?? "gpt-6.3-astra",
                     voice: (json["voice"] as? String) ?? "marin"
                 )
