@@ -73,7 +73,7 @@ struct GlassesSettingsView: View {
             } header: {
                 Text("Registration")
             } footer: {
-                Text("Registration opens the Meta AI app where you'll grant OpenVision access to your glasses.")
+                Text("Önce Meta AI uygulamasında Ayarlar → Gözlüğün → Developer Mode'u açın, ardından Register App'e basın.")
             }
 
             // Device Status Section
@@ -242,6 +242,11 @@ struct GlassesSettingsView: View {
                 try await glassesManager.register()
                 await MainActor.run {
                     isRegistering = false
+                }
+            } catch let error as RegistrationError {
+                await MainActor.run {
+                    isRegistering = false
+                    errorMessage = error.description
                 }
             } catch {
                 await MainActor.run {

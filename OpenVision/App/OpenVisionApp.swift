@@ -67,20 +67,27 @@ struct OpenVisionApp: App {
 
     // MARK: - URL Handling
 
-    /// Handle URL callback from Meta AI app for glasses registration
+    /// Handle URL callback from Meta AI app for glasses registration and permissions
     private func handleURL(_ url: URL) {
         print("[OpenVisionApp] Received URL: \(url)")
+        guard
+            let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+            components.queryItems?.contains(where: { $0.name == "metaWearablesAction" }) == true
+        else {
+            print("[OpenVisionApp] Ignoring non-MWDAT URL")
+            return
+        }
 
-        Task {
+        Task { @MainActor in
             do {
-                _ = try await Wearables.shared.handleUrl(url) { request in
-                    Task {
-                        try? await request.continueRegistration()
-                    }
-                }
+                _ = try await Wearables.shared.handleUrl(url)
                 print("[OpenVisionApp] URL handled successfully")
+            } catch let error as WearablesHandleURLError {
+                print("[OpenVisionApp] MWDAT URL error: \(error.description)")
+                glassesManager.errorMessage = error.description
             } catch {
                 print("[OpenVisionApp] Error handling URL: \(error)")
+                glassesManager.errorMessage = error.localizedDescription
             }
         }
     }

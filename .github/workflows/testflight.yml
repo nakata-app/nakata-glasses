@@ -48,8 +48,8 @@ jobs:
       - name: Generate Config.xcconfig and Config.swift
         env:
           BUNDLE_ID: ${{ vars.PRODUCT_BUNDLE_IDENTIFIER || 'app.nakata.glasses' }}
-          META_APP_ID: ${{ secrets.META_APP_ID || '0' }}
-          META_CLIENT_TOKEN: ${{ secrets.META_CLIENT_TOKEN || 'AR|0|0' }}
+          META_APP_ID: ${{ secrets.META_APP_ID || '' }}
+          META_CLIENT_TOKEN: ${{ secrets.META_CLIENT_TOKEN || '' }}
           URL_SCHEME: ${{ vars.APP_LINK_URL_SCHEME || 'nakataglasses' }}
         run: |
           {

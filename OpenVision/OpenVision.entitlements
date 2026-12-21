@@ -6,5 +6,11 @@
          vision encoder can run without being killed under memory pressure. -->
     <key>com.apple.developer.kernel.increased-memory-limit</key>
     <true/>
+    <!-- Required by MWDAT 1.2.0 so iPhone can join the Wi-Fi hotspot hosted by
+         Ray-Ban Meta Gen 3 glasses for camera streaming and capturePhoto(). -->
+    <key>com.apple.developer.networking.HotspotConfiguration</key>
+    <true/>
+    <key>com.apple.developer.networking.wifi-info</key>
+    <true/>
 </dict>
 </plist>
