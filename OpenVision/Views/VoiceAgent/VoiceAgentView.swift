@@ -5,6 +5,7 @@
 // (session lifecycle, command routing, live video, TTS streaming) lives in VoiceAgentViewModel.
 
 import SwiftUI
+import UIKit
 
 struct VoiceAgentView: View {
     // MARK: - Environment
@@ -111,6 +112,9 @@ struct VoiceAgentView: View {
         .animation(.easeInOut(duration: 0.35), value: viewModel.aiTranscript.isEmpty)
         .onAppear { viewModel.onAppear() }
         .onDisappear { viewModel.onDisappear() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            viewModel.refreshPermissions()
+        }
         .task {
             await viewModel.requestSpeechAuthorization()
         }
@@ -278,7 +282,7 @@ struct VoiceAgentView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Circle().fill(.orange).frame(width: 8, height: 8)
-                Text("Taking notes").font(.caption.bold())
+                Text("Not alınıyor").font(.caption.bold())
                 if let started = meetingNotes.startedAt {
                     TimelineView(.periodic(from: started, by: 1)) { context in
                         Text(MeetingNotesLogic.clock(context.date.timeIntervalSince(started)))
@@ -287,7 +291,7 @@ struct VoiceAgentView: View {
                     }
                 }
                 Spacer()
-                Button("Stop") { viewModel.toggleMeetingNotes() }
+                Button("Bitir") { viewModel.toggleMeetingNotes() }
                     .font(.caption.bold())
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
@@ -295,7 +299,7 @@ struct VoiceAgentView: View {
             }
             Text(meetingNotes.statusLine
                  ?? (meetingNotes.liveLine.isEmpty
-                     ? "Listening… say \(MeetingNotesLogic.stopHint(localeID: settingsManager.settings.meetingLanguage)) to finish."
+                     ? "Bitirmek için \(MeetingNotesLogic.stopHint(localeID: settingsManager.settings.meetingLanguage)) deyin."
                      : meetingNotes.liveLine))
                 .font(.caption)
                 .lineLimit(2)
@@ -381,43 +385,51 @@ struct VoiceAgentView: View {
                         Text(glassesManager.isStreaming ? "Canlı Görüşme + Sabit Kamera" : "Canlı Sesli Görüşme Açık")
                             .font(.headline)
                             .foregroundColor(Theme.heading)
-                        Text("Doğrudan konuş · Kapatmak için küreye dokun")
+                        Text("Doğrudan konuşabilirsin")
                             .font(.caption)
                             .foregroundColor(Theme.textSecondary)
                     }
-                } else if viewModel.agentState == .idle && settingsManager.settings.wakeWordEnabled {
-                    VStack(spacing: 8) {
-                        Text("Nakata Hazır")
-                            .font(.system(size: 30, weight: .bold, design: .rounded))
-                            .foregroundColor(Theme.heading)
-                        if viewModel.isVoiceReady {
-                            Text("\"\(settingsManager.settings.wakeWord)\" de, gözlük sapına dokun veya küreye bas")
-                                .font(.subheadline)
-                                .multilineTextAlignment(.center)
-                                .padding(.horizontal, 16)
-                                .foregroundColor(Theme.textSecondary)
-                        } else {
-                            HStack(spacing: 8) {
-                                ProgressView().tint(Theme.accent).scaleEffect(0.8)
-                                Text("Ses hazırlanıyor…")
-                                    .font(.subheadline)
-                                    .foregroundColor(Theme.textSecondary)
-                            }
-                        }
-                    }
+                } else if viewModel.agentState == .idle {
+                    Text(VoiceStartHint.text(meeting: meetingNotes.isActive,
+                                             enabled: settingsManager.settings.wakeWordEnabled,
+                                             listening: voiceCommandService.isListening,
+                                             word: settingsManager.settings.wakeWord))
+                        .font(.headline)
+                        .foregroundColor(Theme.heading)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 16)
                 }
             }
             .transition(.opacity)
 
-            // The assistant identity: swirling emerald orb (tap to start/stop a session)
-            SwirlOrb(mode: orbMode, size: 250)
-                .onTapGesture { viewModel.toggleSession() }
-
-            // Status text
-            Text(viewModel.agentState.displayText)
-                .font(.title3)
-                .fontWeight(.medium)
+            let active = viewModel.isSessionActive || viewModel.isLiveVideoMode
+            let blocked = meetingNotes.isActive && !active
+            let action = active ? "Görüşmeyi bitir" : "Konuşmaya başla"
+            Button {
+                viewModel.toggleSession()
+            } label: {
+                VStack(spacing: 12) {
+                    SwirlOrb(mode: orbMode, size: 250)
+                    if !blocked {
+                        Label(action, systemImage: active ? "stop.fill" : "mic.fill")
+                            .font(.headline)
+                            .padding(.horizontal, 20)
+                            .frame(minHeight: 44)
+                            .background(Capsule().fill(Theme.accent.opacity(0.18)))
+                    }
+                }
                 .foregroundColor(Theme.textPrimary)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(blocked)
+            .accessibilityLabel(Text(blocked ? "Toplantı sürüyor" : action))
+
+            if viewModel.agentState != .idle && viewModel.agentState != .liveVideo {
+                Text(viewModel.agentState.displayText)
+                    .font(.title3)
+                    .foregroundColor(Theme.textPrimary)
+            }
 
             // Tool status
             if let tool = viewModel.currentToolName, viewModel.agentState == .toolRunning {
@@ -450,9 +462,19 @@ struct VoiceAgentView: View {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundColor(.orange)
 
-                Text(message)
-                    .font(.subheadline)
-                    .foregroundColor(.white)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(message).font(.subheadline)
+                    if viewModel.offersPermissionSettings {
+                        Button("iPhone Ayarlarını Aç") {
+                            if let url = URL(string: UIApplication.openSettingsURLString) {
+                                UIApplication.shared.open(url)
+                            }
+                        }
+                        .font(.subheadline.bold())
+                        .buttonStyle(.bordered)
+                    }
+                }
+                .foregroundColor(.white)
 
                 Spacer()
 
@@ -484,4 +506,12 @@ struct VoiceAgentView: View {
         .environmentObject(SettingsManager.shared)
         .environmentObject(GlassesManager.shared)
         .preferredColorScheme(.dark)
+}
+
+enum VoiceStartHint {
+    static func text(meeting: Bool, enabled: Bool, listening: Bool, word: String) -> String {
+        if meeting { return "Konuşmak için önce toplantıyı bitir" }
+        if enabled && listening && !word.isEmpty { return "“\(word)” de veya dokun" }
+        return "Nakata ile konuş"
+    }
 }

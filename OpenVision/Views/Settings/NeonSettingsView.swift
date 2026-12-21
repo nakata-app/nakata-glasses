@@ -11,8 +11,8 @@ struct NeonSettingsView: View {
     @State private var statusIsError = false
 
     static let presets: [(id: String, label: String)] = [
-        ("gemini-4-neon-low", "Neon Low \u{2014} fast glasses default"),
-        ("gemini-4-neon-medium", "Neon Medium \u{2014} balanced"),
+        ("gemini-4-neon-low", "Neon Low \u{2014} hızlı"),
+        ("gemini-4-neon-medium", "Neon Medium \u{2014} önerilen"),
         ("gemini-4-neon-high", "Neon High \u{2014} deep reasoning"),
         ("gemini-4-carbon-medium", "Carbon Medium"),
         ("gemini-helium", "Helium \u{2014} fast"),
@@ -20,6 +20,16 @@ struct NeonSettingsView: View {
 
     var body: some View {
         Form {
+            Section {
+                Button("Neon Medium’u kullan") {
+                    settingsManager.settings.neonModel = "gemini-4-neon-medium"
+                    settingsManager.settings.aiBackend = .neon
+                    settingsManager.saveNow()
+                }
+            } footer: {
+                Text("Nakata yanıtın uzunluğunu konuşmaya göre ayarlar. “Kısaca” veya “detaylandır” diyebilirsin. Canlı ses açıksa OpenAI ses ücretleri geçerlidir.")
+            }
+
             Section {
                 TextField("http://100.x.y.z:8788", text: $settingsManager.settings.neonBridgeURL)
                     .autocapitalization(.none)

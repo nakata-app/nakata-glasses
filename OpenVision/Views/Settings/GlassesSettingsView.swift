@@ -25,10 +25,10 @@ struct GlassesSettingsView: View {
                     HStack {
                         Image(systemName: "checkmark.circle.fill")
                             .foregroundColor(.green)
-                        Text("Registered")
+                        Text("Kayıtlı")
                             .foregroundColor(.green)
                         Spacer()
-                        Button("Unregister") {
+                        Button("Kaydı Kaldır") {
                             showingUnregisterConfirmation = true
                         }
                         .foregroundColor(.red)
@@ -36,7 +36,7 @@ struct GlassesSettingsView: View {
                     }
                 } else {
                     VStack(alignment: .leading, spacing: 12) {
-                        Text("Register with Meta AI app to access your glasses")
+                        Text("Gözlüğünüze erişmek için uygulamayı Meta AI ile kaydedin")
                             .font(.subheadline)
                             .foregroundColor(.secondary)
 
@@ -48,10 +48,10 @@ struct GlassesSettingsView: View {
                                 if isRegistering {
                                     ProgressView()
                                         .padding(.trailing, 8)
-                                    Text("Opening Meta AI...")
+                                    Text("Meta AI açılıyor...")
                                 } else {
                                     Image(systemName: "person.badge.plus")
-                                    Text("Register App")
+                                    Text("Uygulamayı Kaydet")
                                 }
                                 Spacer()
                             }
@@ -71,16 +71,16 @@ struct GlassesSettingsView: View {
                     }
                 }
             } header: {
-                Text("Registration")
+                Text("Gözlük Kaydı")
             } footer: {
-                Text("Önce Meta AI uygulamasında Ayarlar → Gözlüğün → Developer Mode'u açın, ardından Register App'e basın.")
+                Text("Önce Meta AI uygulamasında Ayarlar → Gözlüğünüz → Geliştirici Modu (Developer Mode) seçeneğini açın, ardından Uygulamayı Kaydet'e dokunun.")
             }
 
             // Device Status Section
             if glassesManager.isRegistered {
                 Section {
                     HStack {
-                        Text("Connected Devices")
+                        Text("Listelenen cihazlar")
                         Spacer()
                         Text("\(glassesManager.connectedDeviceCount)")
                             .foregroundColor(.secondary)
@@ -88,49 +88,54 @@ struct GlassesSettingsView: View {
 
                     if let device = glassesManager.connectedDevice {
                         HStack {
-                            Text("Active Device")
+                            Text("Seçili gözlük")
                             Spacer()
                             Text(glassesManager.deviceName ?? device)
                                 .foregroundColor(.secondary)
                         }
                     }
 
-                    if let battery = glassesManager.batteryLevel {
+                    if glassesManager.connectedDevice == nil {
+                        Label("Gözlük bulunamadı. Gözlüğü aç, iPhone’a yaklaştır ve Bluetooth’u kontrol et.",
+                              systemImage: "eyeglasses")
+                            .font(.subheadline)
+                    } else if let battery = glassesManager.batteryLevel {
                         HStack {
-                            Text("Battery")
+                            Text("Pil")
                             Spacer()
-                            Text(glassesManager.isCharging ? "\(battery)% (Charging)" : "\(battery)%")
+                            Text(glassesManager.isCharging ? "%\(battery) (Şarj oluyor)" : "%\(battery)")
                                 .foregroundColor(battery <= 15 && !glassesManager.isCharging ? .red : .secondary)
                         }
+                        HStack {
+                            Text("Kullanım durumu")
+                            Spacer()
+                            Text(glassesManager.isWorn ? "Takılı" : "Takılı değil")
+                                .foregroundColor(.secondary)
+                        }
+                    } else {
+                        Text("Gözlükten durum bilgisi bekleniyor…").foregroundColor(.secondary)
                     }
 
                     HStack {
-                        Text("Worn")
-                        Spacer()
-                        Text(glassesManager.isWorn ? "Worn" : "Not worn")
-                            .foregroundColor(.secondary)
-                    }
-
-                    HStack {
-                        Text("Streaming")
+                        Text("Kamera Yayını")
                         Spacer()
                         if glassesManager.isStreaming {
                             HStack(spacing: 4) {
                                 Circle()
                                     .fill(.red)
                                     .frame(width: 8, height: 8)
-                                Text("Active")
+                                Text("Aktif")
                                     .foregroundColor(.red)
                             }
                         } else {
-                            Text("Inactive")
+                            Text("Kapalı")
                                 .foregroundColor(.secondary)
                         }
                     }
                 } header: {
-                    Text("Device Status")
+                    Text("Bağlantı ve Cihaz Durumu")
                 } footer: {
-                    Text("Ray-Ban Meta Gen 3 streams the camera over local Wi-Fi. Enable Local Network access for Nakata Glasses in iOS Settings if streaming fails.")
+                    Text("Ray-Ban Meta Gen 3 kamera yayınını yerel Wi-Fi üzerinden aktarır. Yayın başlamazsa iOS Ayarlar'dan Nakata Glasses için Yerel Ağ erişimini açın.")
                 }
 
                 // Camera Controls
@@ -140,7 +145,7 @@ struct GlassesSettingsView: View {
                             await glassesManager.startStreaming()
                         }
                     } label: {
-                        Label("Start Camera Stream", systemImage: "video")
+                        Label("Kamera Yayınını Başlat", systemImage: "video")
                     }
                     .disabled(glassesManager.isStreaming)
 
@@ -153,11 +158,11 @@ struct GlassesSettingsView: View {
                             do {
                                 try await Wearables.shared.openDATGlassesAppUpdate()
                             } catch {
-                                glassesManager.errorMessage = "Glasses app update hand-off failed: \(error.localizedDescription)"
+                                glassesManager.errorMessage = "Gözlük uygulaması güncelleme yönlendirmesi başarısız: \(error.localizedDescription)"
                             }
                         }
                     } label: {
-                        Label("Install/Update Glasses App", systemImage: "arrow.down.circle")
+                        Label("Gözlük Uygulamasını Kur / Güncelle", systemImage: "arrow.down.circle")
                     }
 
                     Button {
@@ -165,7 +170,7 @@ struct GlassesSettingsView: View {
                             await glassesManager.stopStreaming()
                         }
                     } label: {
-                        Label("Stop Camera Stream", systemImage: "video.slash")
+                        Label("Kamera Yayınını Durdur", systemImage: "video.slash")
                     }
                     .disabled(!glassesManager.isStreaming)
 
@@ -174,13 +179,13 @@ struct GlassesSettingsView: View {
                             await glassesManager.capturePhoto()
                         }
                     } label: {
-                        Label("Capture Photo", systemImage: "camera")
+                        Label("Fotoğraf Çek", systemImage: "camera")
                     }
                     .disabled(!glassesManager.isStreaming)
                 } header: {
-                    Text("Camera Controls")
+                    Text("Bağlantı ve Kamera Kontrolleri")
                 } footer: {
-                    Text("Use camera controls to test glasses connectivity.")
+                    Text("Gözlük bağlantısını doğrulamak için kamera kontrollerini kullanabilirsiniz.")
                 }
             }
 
@@ -188,7 +193,7 @@ struct GlassesSettingsView: View {
             Section {
                 Link(destination: URL(string: "https://developer.meta.com/docs/wearables")!) {
                     HStack {
-                        Text("Meta Wearables Documentation")
+                        Text("Meta Wearables Belgeleri")
                         Spacer()
                         Image(systemName: "arrow.up.right.square")
                             .foregroundColor(.secondary)
@@ -198,30 +203,30 @@ struct GlassesSettingsView: View {
                 NavigationLink {
                     TroubleshootingView()
                 } label: {
-                    Text("Troubleshooting")
+                    Text("Sorun Giderme")
                 }
             } header: {
-                Text("Help")
+                Text("Yardım")
             }
         }
-        .navigationTitle("Glasses")
+        .navigationTitle("Gözlük")
         .navigationBarTitleDisplayMode(.inline)
         .confirmationDialog(
-            "Unregister Glasses",
+            "Gözlük Kaydını Kaldır",
             isPresented: $showingUnregisterConfirmation,
             titleVisibility: .visible
         ) {
-            Button("Unregister", role: .destructive) {
+            Button("Kaydı Kaldır", role: .destructive) {
                 Task {
                     await glassesManager.unregister()
                 }
             }
-            Button("Cancel", role: .cancel) {}
+            Button("Vazgeç", role: .cancel) {}
         } message: {
-            Text("This will disconnect your glasses from OpenVision. You'll need to re-register to use them again.")
+            Text("Gözlüğünüzün Nakata Glasses bağlantısı kaldırılacak. Tekrar kullanmak için yeniden kayıt yapmanız gerekir.")
         }
-        .alert("Error", isPresented: .constant(glassesManager.errorMessage != nil)) {
-            Button("OK") {
+        .alert("Hata", isPresented: .constant(glassesManager.errorMessage != nil)) {
+            Button("Tamam") {
                 glassesManager.errorMessage = nil
             }
         } message: {
@@ -263,37 +268,37 @@ struct GlassesSettingsView: View {
 struct TroubleshootingView: View {
     var body: some View {
         List {
-            Section("Registration Issues") {
+            Section("Kayıt ve Kurulum Sorunları") {
                 TroubleshootingItem(
-                    title: "Meta AI app not opening",
-                    solution: "Make sure Meta AI app is installed and you're signed in."
+                    title: "Meta AI uygulaması açılmıyor",
+                    solution: "Meta AI uygulamasının yüklü olduğundan ve hesabınıza giriş yaptığınızdan emin olun."
                 )
                 TroubleshootingItem(
-                    title: "Registration fails",
-                    solution: "Enable Developer Mode in Meta AI app settings, then try again."
+                    title: "Kayıt başarısız oluyor",
+                    solution: "Meta AI uygulaması ayarlarından Geliştirici Modu'nu (Developer Mode) açıp tekrar deneyin."
                 )
                 TroubleshootingItem(
-                    title: "App not appearing in Meta AI",
-                    solution: "Check that your Meta App ID is correctly configured."
+                    title: "Uygulama Meta AI içinde görünmüyor",
+                    solution: "Meta App ID yapılandırmanızın doğru olduğundan emin olun."
                 )
             }
 
-            Section("Connection Issues") {
+            Section("Bağlantı Sorunları") {
                 TroubleshootingItem(
-                    title: "No devices found",
-                    solution: "Ensure your glasses are paired with your iPhone via Bluetooth."
+                    title: "Cihaz bulunamıyor",
+                    solution: "Gözlüğünüzün iPhone ile Bluetooth üzerinden eşleştirildiğinden emin olun."
                 )
                 TroubleshootingItem(
-                    title: "Streaming not starting",
-                    solution: "Close other apps that might be using the glasses camera."
+                    title: "Kamera yayını başlamıyor",
+                    solution: "Gözlük kamerasını kullanıyor olabilecek diğer uygulamaları kapatıp tekrar deneyin."
                 )
                 TroubleshootingItem(
-                    title: "Poor video quality",
-                    solution: "Make sure you have good lighting and stable Bluetooth connection."
+                    title: "Düşük görüntü kalitesi",
+                    solution: "Yeterli ışık olduğundan ve Bluetooth/Wi-Fi bağlantısının kararlı olduğundan emin olun."
                 )
             }
         }
-        .navigationTitle("Troubleshooting")
+        .navigationTitle("Sorun Giderme")
         .navigationBarTitleDisplayMode(.inline)
     }
 }

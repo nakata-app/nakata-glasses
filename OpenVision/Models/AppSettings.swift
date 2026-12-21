@@ -271,7 +271,7 @@ struct AppSettings: Codable, Equatable {
     var neonBridgeURL: String = "http://192.168.0.14:8788"
 
     /// Bridge model id (gemini-4-neon-low / -medium / -high, gemini-4-carbon-medium, gemini-helium...).
-    var neonModel: String = "gemini-4-neon-low"
+    var neonModel: String = "gemini-4-neon-medium"
 
     /// Optional bearer token when the bridge is started with NEON_BRIDGE_TOKEN.
     var neonAuthToken: String = ""

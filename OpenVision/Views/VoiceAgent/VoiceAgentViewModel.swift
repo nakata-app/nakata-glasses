@@ -40,8 +40,6 @@ final class VoiceAgentViewModel: ObservableObject {
     @Published var errorMessage: String?
     /// Live Video Mode - uses Gemini Live or OpenAI Realtime for real-time audio + video
     @Published var isLiveVideoMode = false
-    /// True when voice recognition is ready (audio engine running)
-    @Published var isVoiceReady = false
     /// True while a POV demo recording (glasses video + mic audio) is in progress.
     @Published var isRecording = false
     /// True when the user enabled continuous "Sabit Kamera" mode so the glasses camera stays open.
@@ -185,10 +183,6 @@ final class VoiceAgentViewModel: ObservableObject {
             settingsManager.settings.openAIRealtimeModel = payload.realtimeModel
             settingsManager.settings.openAIModel = payload.chatModel
             settingsManager.settings.openAIRealtimeVoice = payload.voice
-            settingsManager.settings.openAILiveByDefault = true
-            if settingsManager.settings.aiBackend == .neon {
-                settingsManager.settings.aiBackend = .openAI
-            }
             settingsManager.saveNow()
             print("[VoiceAgent] ✓ Auto-synced GPT Live key (\(payload.realtimeModel)) from Mac mini bridge")
             return
@@ -487,15 +481,40 @@ final class VoiceAgentViewModel: ObservableObject {
         resolveLiveService() != nil
     }
 
+    static let micDenied = "Mikrofon kapalı. iPhone ayarlarından mikrofon erişimini aç."
+    static let speechDenied = "Konuşma tanıma kapalı. iPhone ayarlarından konuşma tanımayı aç."
+
+    var offersPermissionSettings: Bool {
+        errorMessage == Self.micDenied || errorMessage == Self.speechDenied
+    }
+
+    func refreshPermissions() {
+        let status = SFSpeechRecognizer.authorizationStatus()
+        let changed = voiceCommandService.authorizationStatus != status
+        voiceCommandService.authorizationStatus = status
+        let micAllowed = AVAudioApplication.shared.recordPermission == .granted
+        let recovered = (errorMessage == Self.micDenied && micAllowed)
+            || (errorMessage == Self.speechDenied && status == .authorized)
+        if recovered { errorMessage = nil }
+        if (changed || recovered) && micAllowed && !isSessionActive && !isLiveVideoMode
+            && !meetingNotes.isActive && !voiceCommandService.isListening {
+            startWakeWordListening()
+        }
+    }
+
     func startSession() {
+        guard AVAudioApplication.shared.recordPermission != .denied else {
+            errorMessage = Self.micDenied
+            return
+        }
         // Meeting notes own the mic and the audio route until they stop.
         guard !meetingNotes.isActive else {
-            errorMessage = "Meeting notes are running. Stop them first."
+            errorMessage = "Önce toplantı notlarını bitir."
             return
         }
         // Check configuration
         guard settingsManager.settings.isCurrentBackendConfigured else {
-            errorMessage = "Please configure \(settingsManager.settings.aiBackend.displayName) in Settings"
+            errorMessage = "Ayarlardan \(settingsManager.settings.aiBackend.displayName) kurulumunu tamamla."
             return
         }
 
@@ -507,6 +526,11 @@ final class VoiceAgentViewModel: ObservableObject {
             return
         }
 
+        guard voiceCommandService.authorizationStatus == .authorized else {
+            errorMessage = voiceCommandService.authorizationStatus == .notDetermined
+                ? "Önce konuşma tanıma iznini onayla." : Self.speechDenied
+            return
+        }
         isSessionActive = true
         agentState = .connecting
 
@@ -578,23 +602,29 @@ final class VoiceAgentViewModel: ObservableObject {
                     )
                 }
 
-                agentState = .listening
+                guard isSessionActive, agentState == .connecting else { return }
+                do {
+                    if !voiceCommandService.isListening {
+                        try voiceCommandService.startListening()
+                    }
+                } catch {
+                    stopSession()
+                    errorMessage = AVAudioApplication.shared.recordPermission == .denied
+                        ? Self.micDenied : "Dinleme başlatılamadı. \(error.localizedDescription)"
+                    return
+                }
+                guard voiceCommandService.isListening else {
+                    stopSession()
+                    errorMessage = "Mikrofon şu anda kullanılamıyor. Tekrar dene."
+                    return
+                }
                 userTranscript = ""
                 aiTranscript = ""
-
-                // Start voice command listening for speech capture
-                if voiceCommandService.authorizationStatus == .authorized {
-                    if !voiceCommandService.isListening {
-                        try? voiceCommandService.startListening()
-                    }
-                    // Put in listening mode (not waiting for wake word)
-                    voiceCommandService.enterConversationMode()
-                } else {
-                    errorMessage = "Speech recognition not authorized"
-                }
-
+                agentState = .listening
+                voiceCommandService.enterConversationMode()
             } catch {
-                errorMessage = "Failed to connect: \(error.localizedDescription)"
+                guard isSessionActive, agentState == .connecting else { return }
+                errorMessage = "Bağlantı kurulamadı. \(error.localizedDescription)"
                 isSessionActive = false
                 agentState = .idle
             }
@@ -783,7 +813,7 @@ final class VoiceAgentViewModel: ObservableObject {
             startWakeWordListening()
         } else {
             print("[VoiceAgent] Speech recognition not authorized")
-            errorMessage = "Speech recognition not authorized. Please enable in Settings."
+            errorMessage = Self.speechDenied
         }
     }
 
@@ -1137,7 +1167,6 @@ final class VoiceAgentViewModel: ObservableObject {
 
         do {
             try voiceCommandService.startListening()
-            isVoiceReady = true
             print("[VoiceAgent] Started wake word listening - READY")
         } catch {
             print("[VoiceAgent] Failed to start listening: \(error)")
@@ -1396,6 +1425,10 @@ final class VoiceAgentViewModel: ObservableObject {
 
     /// Start live video mode - Gemini handles both audio and video
     private func startLiveVideoMode() async {
+        guard AVAudioApplication.shared.recordPermission != .denied else {
+            errorMessage = Self.micDenied
+            return
+        }
         guard !isLiveVideoMode else {
             print("[VoiceAgent] Already in live video mode")
             return

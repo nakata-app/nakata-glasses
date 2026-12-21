@@ -48,7 +48,7 @@ final class NeonService: ObservableObject {
             throw BackendError.notConfigured("Gemini Neon")
         }
         let model = settings.neonModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? "gemini-4-neon-low" : settings.neonModel
+            ? "gemini-4-neon-medium" : settings.neonModel
         onProcessingChanged?(true)
         defer { onProcessingChanged?(false) }
 

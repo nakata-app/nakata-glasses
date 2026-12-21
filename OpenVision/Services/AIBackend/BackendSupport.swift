@@ -177,10 +177,10 @@ enum ModelSwitchCommand {
             if has("high", "xhigh", "yuksek", "derin") {
                 return ModelSwitch(backend: .neon, model: "gemini-4-neon-high", label: "Neon High")
             }
-            if has("medium", "orta") {
+            if !has("low", "hizli") {
                 return ModelSwitch(backend: .neon, model: "gemini-4-neon-medium", label: "Neon Medium")
             }
-            return ModelSwitch(backend: .neon, model: "gemini-4-neon-low", label: "Neon")
+            return ModelSwitch(backend: .neon, model: "gemini-4-neon-low", label: "Neon Low")
         }
         if has("carbon") {
             return ModelSwitch(backend: .neon, model: has("high", "yuksek") ? "gemini-4-carbon-high" : "gemini-4-carbon-medium", label: "Carbon")

@@ -9,7 +9,42 @@ final class MultiModelBackendTests: XCTestCase {
 
     func testGeminiNeonIsTheDefaultAndFirstBackend() {
         XCTAssertEqual(AppSettings().aiBackend, .neon)
+        XCTAssertEqual(AppSettings().neonModel, "gemini-4-neon-medium")
         XCTAssertEqual(AIBackendType.allCases.first, .neon)
+    }
+
+    func testLiveDelivery() {
+        let config = LiveDelivery.turnDetection(fallback: false)
+        XCTAssertEqual(config["type"] as? String, "semantic_vad")
+        XCTAssertNil(config["silence_duration_ms"])
+        for fallback in [true, false] {
+            let vad = LiveDelivery.turnDetection(fallback: fallback)
+            XCTAssertEqual(vad["create_response"] as? Bool, false)
+            XCTAssertEqual(vad["interrupt_response"] as? Bool, true)
+            XCTAssertTrue(JSONSerialization.isValidJSONObject(vad))
+        }
+        XCTAssertTrue(LiveDelivery.rejectsSemanticVAD(["error": ["param": "session.audio.input.turn_detection.type"]]))
+        XCTAssertFalse(LiveDelivery.rejectsSemanticVAD(["error": ["message": "quota"]]))
+        XCTAssertTrue(LiveDelivery.instructions(for: "Saat 14.30.").hasSuffix("Saat 14.30."))
+    }
+
+    func testSpeechKeepsImportantThirdSentence() {
+        let answer = "Notu oluşturdum. Takvime erişemedim. Hatırlatıcı kurulmadı."
+        XCTAssertEqual(OpenAIRealtimeService.cleanForVerbatimSpeech(answer), answer)
+    }
+
+    func testInterruptedSpeechRejectsLateAudio() {
+        var audio = SpeechPlayback()
+        let old = audio.begin()
+        audio.bind("a", tag: old)
+        XCTAssertTrue(audio.accepts("a"))
+        audio.reset()
+        XCTAssertFalse(audio.accepts("a"))
+        let next = audio.begin()
+        audio.bind("b", tag: next)
+        audio.bind("a", tag: old)
+        XCTAssertTrue(audio.accepts("b"))
+        XCTAssertFalse(audio.accepts("a"))
     }
 
     func testReasoningModelsUseMaxCompletionTokens() {
@@ -95,7 +130,7 @@ final class MultiModelBackendTests: XCTestCase {
 
     func testSpokenModelSwitching() {
         XCTAssertEqual(ModelSwitchCommand.parse("neon'a geç")?.backend, .neon)
-        XCTAssertEqual(ModelSwitchCommand.parse("neon'a geç")?.model, "gemini-4-neon-low")
+        XCTAssertEqual(ModelSwitchCommand.parse("neon'a geç")?.model, "gemini-4-neon-medium")
         XCTAssertEqual(ModelSwitchCommand.parse("Neon High'a geç")?.model, "gemini-4-neon-high")
         XCTAssertEqual(ModelSwitchCommand.parse("switch to neon high")?.model, "gemini-4-neon-high")
         XCTAssertEqual(ModelSwitchCommand.parse("claude'a geç")?.backend, .claude)
