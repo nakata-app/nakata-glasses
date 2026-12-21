@@ -1509,7 +1509,10 @@ final class VoiceAgentViewModel: ObservableObject {
         setupLiveVideoCallbacks(service)
 
         // Setup audio capture → live backend
-        audioCapture.onAudioCaptured = { [weak service] data in
+        audioCapture.onAudioCaptured = { [weak self, weak service] data in
+            guard let self else { return }
+            if service === self.openAIRealtime, self.audioPlayback.suppressSpeakerEcho,
+               !AudioSessionManager.shared.isBluetoothHFPActive { return }
             service?.sendAudio(data: data)
         }
 
@@ -1517,7 +1520,13 @@ final class VoiceAgentViewModel: ObservableObject {
         do {
             try audioPlayback.setup()
         } catch {
-            print("[VoiceAgent] Failed to setup audio playback: \(error)")
+            errorMessage = "Ses çıkışı açılamadı. Görüşmeyi yeniden başlat."
+            audioCapture.onAudioCaptured = nil
+            audioPlayback.teardown()
+            await service.disconnect()
+            activeLiveService = nil
+            startWakeWordListening()
+            return
         }
 
         // Start audio capture
@@ -2028,6 +2037,11 @@ final class VoiceAgentViewModel: ObservableObject {
 
     /// Setup live backend callbacks for audio/transcription (Gemini Live or OpenAI Realtime)
     private func setupLiveVideoCallbacks(_ service: any LiveVideoService) {
+        if service === openAIRealtime {
+            openAIRealtime.onVoiceIssue = { [weak self] message in
+                self?.errorMessage = message
+            }
+        }
         // Audio from the model → playback
         service.onAudioReceived = { [weak self] data in
             self?.audioPlayback.playAudio(data: data)

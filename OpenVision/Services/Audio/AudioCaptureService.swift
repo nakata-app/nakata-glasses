@@ -61,6 +61,8 @@ final class AudioCaptureService: ObservableObject {
 
         // Get native format
         let nativeFormat = inputNode.outputFormat(forBus: 0)
+        guard nativeFormat.channelCount > 0, nativeFormat.sampleRate > 0,
+              targetSampleRate > 0, targetBufferSize > 0 else { throw AudioCaptureError.inputNodeUnavailable }
         print("[AudioCapture] Native format: \(nativeFormat)")
 
         // Install tap in native format
@@ -96,6 +98,7 @@ final class AudioCaptureService: ObservableObject {
         guard let floatData = buffer.floatChannelData else { return }
 
         let frameCount = Int(buffer.frameLength)
+        guard frameCount > 0 else { return }
         let channelCount = Int(nativeFormat.channelCount)
 
         // Convert to mono Float32
@@ -109,7 +112,7 @@ final class AudioCaptureService: ObservableObject {
             for i in 0..<frameCount {
                 var sum: Float = 0
                 for ch in 0..<channelCount {
-                    sum += floatData[ch][i]
+                    sum += floatData[ch][i * buffer.stride]
                 }
                 monoSamples[i] = sum / Float(channelCount)
             }

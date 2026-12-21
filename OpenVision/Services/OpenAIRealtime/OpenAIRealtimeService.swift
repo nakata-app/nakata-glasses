@@ -9,7 +9,7 @@
 // Here we set `turn_detection.create_response = false` so the Realtime socket NEVER invents its own
 // answers:
 //   1. Ear: 24 kHz PCM16 upload + `near_field` Bluetooth mic noise reduction + `gpt-4o-transcribe`
-//      pinned to the user's language (`tr`/`en`) + semantic VAD barge-in (`interrupt_response: true`).
+//      pinned to the user's language (`tr`/`en`) + route-aware local interruption.
 //   2. Brain: Every completed user transcript (+ latest camera frame) goes to the user's real
 //      Frontier Brain (`gpt-6.3-astra` with `reasoning_effort: low` + `nakata_mac` PC/Spotify/
 //      WhatsApp/iMessage control + iPhone tools + `web_search`, or OAuth ChatGPT Subscription /
@@ -97,6 +97,9 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
     /// Auto-closes the paid Realtime audio stream after 45s of total silence so pocket/idle time costs $0.00.
     private let idleAutoSleepSeconds: TimeInterval = 45
     private var brainTurnGeneration: Int = 0
+    var onVoiceIssue: ((String) -> Void)?
+    private var directRequest: String?
+    private var recentChat: [[String: Any]] = []
     private var playback = SpeechPlayback()
     private var isSessionReady: Bool = false
     private var usingSilenceFallback = false
@@ -219,9 +222,11 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
         usingSilenceFallback = false
         isModelSpeaking = false
         playback.reset()
+        directRequest = nil
         isProcessing = false
         latestVideoFrame = nil
         inputTranscriptionDeltas.removeAll()
+        recentChat.removeAll()
     }
 
     // MARK: - Session setup (Conversational voice)
@@ -236,10 +241,9 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
         if lang == "tr" || lang == "en" {
             transcription["language"] = lang
         }
-        if lang == "tr" {
-            transcription["prompt"] = "Türkçe konuşma. Özel isimler: Nakata, Atakan, Ray-Ban, Mac, Spotify, WhatsApp, Instagram, YouTube, Tailscale."
-        }
 
+
+        let phone = AVAudioSession.sharedInstance().currentRoute.inputs.contains { $0.portType == .builtInMic }
         let session: [String: Any] = [
             "type": "session.update",
             "session": [
@@ -253,9 +257,9 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
                             "rate": inputSampleRate
                         ],
                         "noise_reduction": [
-                            "type": "near_field"
+                            "type": phone ? "far_field" : "near_field"
                         ],
-                        "turn_detection": LiveDelivery.turnDetection(fallback: usingSilenceFallback),
+                        "turn_detection": LiveDelivery.turnDetection(fallback: usingSilenceFallback || phone),
                         "transcription": transcription
                     ],
                     "output": [
@@ -315,10 +319,9 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
         }
     }
 
-    private func handleCompletedUserTranscript(_ rawTranscript: String) {
+    private func handleCompletedUserTranscript(_ rawTranscript: String, audioItem: String? = nil) {
         let cleaned = rawTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
-        let letterCount = cleaned.unicodeScalars.filter { CharacterSet.letters.contains($0) }.count
-        guard letterCount >= 2 else { return }
+        guard cleaned.rangeOfCharacter(from: .alphanumerics) != nil else { return }
 
         // Stop words spoken alone just halt speech without querying the brain.
         let lower = cleaned.lowercased().trimmingCharacters(in: .punctuationCharacters)
@@ -327,6 +330,7 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
             return
         }
 
+        if playback.pending { cancelActiveTurn() }
         brainTask?.cancel()
         brainTurnGeneration += 1
         let turnGen = brainTurnGeneration
@@ -338,6 +342,21 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
         brainTask = Task { @MainActor [weak self] in
             guard let self else { return }
 
+            if let audioItem, frame == nil, UserDefaults.standard.bool(forKey: "nakata.directChat") {
+                self.directRequest = cleaned
+                let tag = self.playback.begin()
+                do {
+                    try await self.sendJSON(LiveDelivery.chatRequest(item: audioItem, tag: tag, history: self.recentChat))
+                    return
+                } catch {
+                    guard self.brainTurnGeneration == turnGen else { return }
+                    self.directRequest = nil
+                    self.playback.reset()
+                    self.isProcessing = false
+                    self.onVoiceIssue?("Ses bağlantısı kesildi. Görüşmeyi yeniden başlat.")
+                    return
+                }
+            }
             let reply = await self.queryFrontierBrain(transcript: cleaned, imageData: frame)
 
 
@@ -345,13 +364,16 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
             let spoken = Self.cleanForVerbatimSpeech(reply)
             guard !spoken.isEmpty else {
                 self.isProcessing = false
+                self.onVoiceIssue?("Yanıt boş geldi. Tekrar dener misin?")
                 return
             }
 
             do {
                 try await self.speakVerbatim(spoken)
             } catch {
-                print("[OpenAIRealtime] speakVerbatim failed: \(error)")
+                guard self.brainTurnGeneration == turnGen else { return }
+                self.playback.reset()
+                self.onVoiceIssue?("Ses gönderilemedi. Yanıtı ekranda okuyabilirsin.")
                 self.isProcessing = false
             }
         }
@@ -460,12 +482,16 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
         brainTask?.cancel()
         brainTask = nil
         brainTurnGeneration += 1
+        let responseID = playback.responseID
         playback.reset()
+        directRequest = nil
         isModelSpeaking = false
         isProcessing = false
         GlassesMediaPlayer.shared.setDucked(false)
         onInterrupted?()
-        Task { try? await sendJSON(["type": "response.cancel"]) }
+        if let responseID {
+            Task { try? await sendJSON(["type": "response.cancel", "response_id": responseID]) }
+        }
     }
 
     /// Strips emojis, markdown symbols, and raw URLs so the Realtime synthesizer speaks cleanly.
@@ -532,11 +558,11 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
             isSessionReady = true
 
         case "input_audio_buffer.speech_started":
-            // Instant barge-in: flush queued audio playback, cancel in-flight brain call & active speech.
             lastActivityAt = Date()
-            GlassesMediaPlayer.shared.setDucked(true)
-            cancelActiveTurn()
-            isProcessing = true
+            // Ambient noise must not cancel a pending answer. Headsets allow barge-in.
+            if isModelSpeaking && AudioSessionManager.shared.isBluetoothHFPActive {
+                cancelActiveTurn()
+            }
 
         case "response.created":
             guard let response = json["response"] as? [String: Any],
@@ -551,6 +577,19 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
                 onAudioReceived?(audio)
             }
 
+        case "response.output_audio_transcript.done":
+            if let request = directRequest, playback.accepts(json["response_id"] as? String),
+               let text = json["transcript"] as? String {
+                recentChat.append(["type": "message", "role": "user", "content": [["type": "input_text", "text": request]]])
+                recentChat.append(["type": "message", "role": "assistant", "content": [["type": "text", "text": text]]])
+                recentChat = Array(recentChat.suffix(4))
+                onOutputTranscription?(text)
+            }
+
+        case "conversation.item.input_audio_transcription.failed":
+            if let id = json["item_id"] as? String { inputTranscriptionDeltas.removeValue(forKey: id) }
+            if !isProcessing { onVoiceIssue?("Ses çözümlenemedi. Bir daha söyler misin?") }
+
         case "conversation.item.input_audio_transcription.completed":
             let itemID = json["item_id"] as? String ?? "current"
             let transcript = (json["transcript"] as? String ?? inputTranscriptionDeltas[itemID] ?? "")
@@ -558,7 +597,7 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
             inputTranscriptionDeltas.removeValue(forKey: itemID)
             if !transcript.isEmpty {
                 onInputTranscription?(transcript, true)
-                handleCompletedUserTranscript(transcript)
+                handleCompletedUserTranscript(transcript, audioItem: json["item_id"] as? String)
             }
 
         case "conversation.item.input_audio_transcription.delta":
@@ -567,13 +606,22 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
             if !delta.isEmpty {
                 let transcript = Self.mergeInputTranscription(inputTranscriptionDeltas[itemID] ?? "", with: delta)
                 inputTranscriptionDeltas[itemID] = transcript
-                onInputTranscription?(transcript, false)
+                // Only display the final transcript. Partial words can be revised.
             }
 
         case "response.done":
             guard let response = json["response"] as? [String: Any],
                   playback.accepts(response["id"] as? String) else { return }
+            let request = directRequest
+            directRequest = nil
             playback.reset()
+            if !isModelSpeaking, let request, LiveDelivery.delegates(response) {
+                handleCompletedUserTranscript(request)
+                return
+            }
+            if !isModelSpeaking {
+                onVoiceIssue?(request == nil ? "Ses üretilemedi. Yanıtı ekranda okuyabilirsin." : "Hızlı sohbet yanıt vermedi. Hızlı sohbeti kapatıp tekrar dene.")
+            }
             lastActivityAt = Date()
             isModelSpeaking = false
             isProcessing = false
@@ -592,6 +640,14 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
             if !detail.lowercased().contains("no active response") {
                 print("[OpenAIRealtime] Server error: \(detail)")
                 lastError = detail
+                if playback.pending && !isModelSpeaking {
+                    let wasDirect = directRequest != nil
+                    directRequest = nil
+                    playback.reset()
+                    isProcessing = false
+                    GlassesMediaPlayer.shared.setDucked(false)
+                    onVoiceIssue?(wasDirect ? "Hızlı sohbet kullanılamıyor. Hızlı sohbeti kapatıp tekrar dene." : "Sesli yanıt alınamadı. Yanıt ekranda.")
+                }
             }
 
         default:
@@ -663,6 +719,9 @@ struct SpeechPlayback {
     private var tag: String?
     private var id: String?
 
+    var pending: Bool { tag != nil }
+    var responseID: String? { id }
+
     mutating func begin() -> String {
         let next = UUID().uuidString
         tag = next
@@ -686,6 +745,29 @@ struct SpeechPlayback {
 }
 
 enum LiveDelivery {
+    static func delegates(_ response: [String: Any]) -> Bool {
+        guard response["status"] as? String == "completed",
+              let output = response["output"] as? [[String: Any]] else { return false }
+        return output.contains {
+            $0["type"] as? String == "function_call" && $0["name"] as? String == "delegate_request"
+        }
+    }
+
+    static func chatRequest(item: String, tag: String, history: [[String: Any]] = []) -> [String: Any] {
+        let delegation: [String: Any] = [
+            "type": "function", "name": "delegate_request",
+            "description": "Use for any action, device or camera request, search, current or personal information. Do not claim success.",
+            "parameters": ["type": "object", "properties": [String: Any]()]
+        ]
+        let response: [String: Any] = [
+            "conversation": "none", "metadata": ["turn": tag],
+            "input": history + [["type": "item_reference", "id": item]],
+            "output_modalities": ["audio"], "tools": [delegation], "tool_choice": "auto",
+            "instructions": "Sen Nakata’sın. Kullanıcının sesini dinle. Doğal, kısa ve samimi konuş. Varsayılan dil Türkçe. Anlamadıysan sor. Eylem, güncel bilgi, kamera, arama veya kişisel veri gerekirse konuşmadan delegate_request çağır. Sonuç uydurma."
+        ]
+        return ["type": "response.create", "response": response]
+    }
+
     static let style = """
     Speak as Nakata in a relaxed one-on-one conversation. In Turkish, use everyday spoken Turkish
     with a warm, understated tone. Follow the meaning: vary the pace, let a question sound curious,
@@ -699,7 +781,7 @@ enum LiveDelivery {
     }
 
     static func turnDetection(fallback: Bool) -> [String: Any] {
-        var config: [String: Any] = ["create_response": false, "interrupt_response": true]
+        var config: [String: Any] = ["create_response": false, "interrupt_response": false]
         if fallback {
             config["type"] = "server_vad"
             config["threshold"] = 0.55

@@ -12,7 +12,12 @@ final class AudioPlaybackService: ObservableObject {
 
     // MARK: - Callbacks
 
-    /// Called when playback completes
+    private var speakerTailUntil: TimeInterval = 0
+    var suppressSpeakerEcho: Bool {
+        isPlaying || ProcessInfo.processInfo.systemUptime < speakerTailUntil
+    }
+
+    private var queuedBuffers = Set<UUID>()
     var onPlaybackComplete: (() -> Void)?
 
     // MARK: - Audio Engine
@@ -61,6 +66,7 @@ final class AudioPlaybackService: ObservableObject {
 
     /// Teardown audio engine
     func teardown() {
+        queuedBuffers.removeAll()
         playerNode?.stop()
         audioEngine?.stop()
         audioEngine = nil
@@ -82,6 +88,7 @@ final class AudioPlaybackService: ObservableObject {
 
         // Create buffer
         let outputFormat = engine.outputNode.outputFormat(forBus: 0)
+        guard outputFormat.sampleRate > 0, outputFormat.channelCount > 0, !floatSamples.isEmpty else { return }
         let outputSampleRate = outputFormat.sampleRate
 
         // Resample if needed
@@ -98,13 +105,14 @@ final class AudioPlaybackService: ObservableObject {
         }
 
         // Schedule and play
-        player.scheduleBuffer(buffer) { [weak self] in
+        let token = UUID()
+        queuedBuffers.insert(token)
+        player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
             Task { @MainActor in
-                // Check if more audio is queued
-                if self?.playerNode?.isPlaying == false {
-                    self?.isPlaying = false
-                    self?.onPlaybackComplete?()
-                }
+                guard let self, self.queuedBuffers.remove(token) != nil, self.queuedBuffers.isEmpty else { return }
+                self.speakerTailUntil = ProcessInfo.processInfo.systemUptime + 0.35
+                self.isPlaying = false
+                self.onPlaybackComplete?()
             }
         }
 
@@ -117,6 +125,7 @@ final class AudioPlaybackService: ObservableObject {
 
     /// Stop playback
     func stop() {
+        queuedBuffers.removeAll()
         playerNode?.stop()
         isPlaying = false
     }
@@ -172,15 +181,9 @@ final class AudioPlaybackService: ObservableObject {
             return nil
         }
 
-        // Copy samples to buffer
-        for i in 0..<samples.count {
-            channelData[0][i] = samples[i]
-        }
-
-        // If stereo, copy to second channel
-        if format.channelCount == 2 {
-            for i in 0..<samples.count {
-                channelData[1][i] = samples[i]
+        for channel in 0..<Int(format.channelCount) {
+            for i in samples.indices {
+                channelData[channel][i * buffer.stride] = samples[i]
             }
         }
 

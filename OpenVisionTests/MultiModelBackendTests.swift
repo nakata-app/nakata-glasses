@@ -14,13 +14,17 @@ final class MultiModelBackendTests: XCTestCase {
     }
 
     func testLiveDelivery() {
+        let request = LiveDelivery.chatRequest(item: "audio1", tag: "turn1")
+        XCTAssertTrue(JSONSerialization.isValidJSONObject(request))
+        let response = request["response"] as? [String: Any]
+        XCTAssertEqual((response?["input"] as? [[String: String]])?.first?["id"], "audio1")
         let config = LiveDelivery.turnDetection(fallback: false)
         XCTAssertEqual(config["type"] as? String, "semantic_vad")
         XCTAssertNil(config["silence_duration_ms"])
         for fallback in [true, false] {
             let vad = LiveDelivery.turnDetection(fallback: fallback)
             XCTAssertEqual(vad["create_response"] as? Bool, false)
-            XCTAssertEqual(vad["interrupt_response"] as? Bool, true)
+            XCTAssertEqual(vad["interrupt_response"] as? Bool, false)
             XCTAssertTrue(JSONSerialization.isValidJSONObject(vad))
         }
         XCTAssertTrue(LiveDelivery.rejectsSemanticVAD(["error": ["param": "session.audio.input.turn_detection.type"]]))

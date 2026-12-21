@@ -16,6 +16,8 @@ struct VoiceAgentView: View {
     // MARK: - ViewModel
 
     @StateObject private var viewModel = VoiceAgentViewModel()
+    @AppStorage("nakata.directChat") private var directChat = false
+    @ObservedObject private var realtime = OpenAIRealtimeService.shared
 
     // MARK: - Observed services
     // Only the services whose @Published state the body reacts to directly. They are the same
@@ -385,9 +387,20 @@ struct VoiceAgentView: View {
                         Text(glassesManager.isStreaming ? "Canlı Görüşme + Sabit Kamera" : "Canlı Sesli Görüşme Açık")
                             .font(.headline)
                             .foregroundColor(Theme.heading)
-                        Text("Doğrudan konuşabilirsin")
-                            .font(.caption)
-                            .foregroundColor(Theme.textSecondary)
+                        if realtime.connectionState.isUsable {
+                            Button {
+                                directChat.toggle()
+                            } label: {
+                                Label(directChat ? "Hızlı sohbet · Realtime" : "Hızlı sohbeti aç · Realtime",
+                                      systemImage: directChat ? "bolt.fill" : "bolt")
+                                    .font(.subheadline.bold())
+                                    .frame(minHeight: 44)
+                            }
+                            .buttonStyle(.bordered)
+                            Text(realtime.isModelSpeaking ? "Konuşuyor…" : realtime.isProcessing ? "Yanıt hazırlanıyor…" : "Dinliyor…")
+                                .font(.caption)
+                                .foregroundColor(Theme.textSecondary)
+                        }
                     }
                 } else if viewModel.agentState == .idle {
                     Text(VoiceStartHint.text(meeting: meetingNotes.isActive,
