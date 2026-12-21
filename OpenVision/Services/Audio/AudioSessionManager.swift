@@ -77,9 +77,7 @@ final class AudioSessionManager {
             options: [
                 .defaultToSpeaker,
                 .allowBluetoothHFP,
-                .allowBluetoothA2DP,
-                .mixWithOthers,
-                .duckOthers
+                .allowBluetoothA2DP
             ]
         )
         try audioSession.setActive(true)
@@ -93,8 +91,7 @@ final class AudioSessionManager {
             options: [
                 .defaultToSpeaker,
                 .allowBluetoothHFP,
-                .allowBluetoothA2DP,
-                .mixWithOthers
+                .allowBluetoothA2DP
             ]
         )
         try audioSession.setActive(true)
@@ -124,14 +121,14 @@ final class AudioSessionManager {
     /// (this is what previously made the glasses mic undetectable: the phone route disallows HFP).
     @discardableResult
     func configureForGlasses() throws -> Bool {
-        // Match OpenGlasses: `.default` mode + `.mixWithOthers` so the recognizer's session COEXISTS
-        // with the glasses camera's Bluetooth stream instead of taking exclusive HFP control. With
-        // `.voiceChat` + `.duckOthers` the camera stream killed the HFP mic (and iOS wouldn't revive
-        // it); `.mixWithOthers` keeps the glasses mic alive through photo capture.
+        // IMPORTANT: Do NOT include `.mixWithOthers` here. iOS refuses to grant Now Playing /
+        // MPRemoteCommandCenter ownership to any audio session with `.mixWithOthers`, which caused
+        // Ray-Ban temple touchpad gestures and background audio wake to drop as soon as the app
+        // entered the background or the iPhone screen locked.
         try audioSession.setCategory(
             .playAndRecord,
             mode: .default,
-            options: [.mixWithOthers, .allowBluetoothHFP, .allowBluetoothA2DP, .defaultToSpeaker]
+            options: [.allowBluetoothHFP, .allowBluetoothA2DP, .defaultToSpeaker]
         )
         try audioSession.setActive(true, options: .notifyOthersOnDeactivation)
 

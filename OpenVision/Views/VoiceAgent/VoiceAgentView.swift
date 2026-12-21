@@ -67,7 +67,7 @@ struct VoiceAgentView: View {
                 } else if meetingNotes.summarizingID != nil {
                     HStack(spacing: 6) {
                         ProgressView().tint(.white).scaleEffect(0.7)
-                        Text("Writing meeting notes…").font(.caption.bold())
+                        Text("Toplantı özeti yazılıyor…").font(.caption.bold())
                     }
                     .foregroundColor(.white)
                     .padding(.horizontal, 12)
@@ -75,6 +75,11 @@ struct VoiceAgentView: View {
                     .background(Capsule().fill(Color.black.opacity(0.55)))
                     .padding(.top, 8)
                     .transition(.opacity)
+                }
+                if glassesManager.isStreaming {
+                    liveCameraPreviewBanner
+                        .padding(.top, 10)
+                        .transition(.opacity)
                 }
                 Spacer()
                 centerContent
@@ -136,7 +141,7 @@ struct VoiceAgentView: View {
 
     private var topBar: some View {
         HStack {
-            // AI Backend status (or Live Video indicator)
+            // AI Backend status (or Live mode indicator)
             if viewModel.isLiveVideoMode {
                 Button {
                     viewModel.toggleLiveMode()
@@ -145,7 +150,7 @@ struct VoiceAgentView: View {
                         Circle()
                             .fill(.white)
                             .frame(width: 8, height: 8)
-                        Text("GPT LIVE")
+                        Text("NAKATA CANLI")
                             .font(.caption.bold())
                             .foregroundColor(.white)
                         Image(systemName: "waveform")
@@ -168,7 +173,7 @@ struct VoiceAgentView: View {
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "waveform")
-                            Text("Live")
+                            Text("Canlı")
                         }
                         .font(.caption.bold())
                         .foregroundColor(.black.opacity(0.9))
@@ -192,16 +197,41 @@ struct VoiceAgentView: View {
                     .transition(.opacity)
             }
 
+            // Continuous Live Camera ("Sabit Kamera") toggle button — always visible on top bar
+            Button {
+                viewModel.toggleContinuousCamera()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: (viewModel.isContinuousCameraEnabled || glassesManager.isStreaming) ? "video.fill" : "video")
+                        .font(.subheadline)
+                    if viewModel.isContinuousCameraEnabled || glassesManager.isStreaming {
+                        Text("Kamera")
+                            .font(.caption2.bold())
+                    }
+                }
+                .foregroundColor((viewModel.isContinuousCameraEnabled || glassesManager.isStreaming) ? .black : .white)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(
+                    Capsule().fill(
+                        (viewModel.isContinuousCameraEnabled || glassesManager.isStreaming)
+                            ? AnyShapeStyle(Theme.buttonGradient)
+                            : AnyShapeStyle(.ultraThinMaterial)
+                    )
+                )
+            }
+            .accessibilityLabel(viewModel.isContinuousCameraEnabled ? "Sabit kamerayı kapat" : "Sabit kamerayı aç")
+
             // Meeting notes: transcribe on the phone, summarise at the end.
             Button {
                 viewModel.toggleMeetingNotes()
             } label: {
                 Image(systemName: meetingNotes.isActive ? "stop.circle.fill" : "note.text")
-                    .font(.title2)
+                    .font(.title3)
                     .foregroundColor(meetingNotes.isActive ? .orange : .white)
-                    .padding(.horizontal, 4)
+                    .padding(.horizontal, 3)
             }
-            .accessibilityLabel(meetingNotes.isActive ? "Stop meeting notes" : "Start meeting notes")
+            .accessibilityLabel(meetingNotes.isActive ? "Toplantı notunu durdur" : "Toplantı notu başlat")
 
             // POV recording toggle (glasses video + as-heard audio → Photos).
             if glassesManager.isRegistered {
@@ -209,11 +239,11 @@ struct VoiceAgentView: View {
                     viewModel.toggleRecording()
                 } label: {
                     Image(systemName: viewModel.isRecording ? "stop.circle.fill" : "record.circle")
-                        .font(.title2)
+                        .font(.title3)
                         .foregroundColor(viewModel.isRecording ? .red : .white)
-                        .padding(.horizontal, 4)
+                        .padding(.horizontal, 3)
                 }
-                .accessibilityLabel(viewModel.isRecording ? "Stop recording" : "Record point of view")
+                .accessibilityLabel(viewModel.isRecording ? "Kaydı durdur" : "Video kaydet")
             }
 
             // Glasses status
@@ -279,6 +309,57 @@ struct VoiceAgentView: View {
         .accessibilityElement(children: .contain)
     }
 
+    // MARK: - Live Camera Preview ("Sabit Kamera")
+
+    private var liveCameraPreviewBanner: some View {
+        HStack(spacing: 12) {
+            Group {
+                if let frame = glassesManager.lastFrame {
+                    Image(uiImage: frame)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    ZStack {
+                        Color.black.opacity(0.5)
+                        ProgressView().tint(.white).scaleEffect(0.8)
+                    }
+                }
+            }
+            .frame(width: 96, height: 64)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10)
+                    .stroke(Color.green.opacity(0.6), lineWidth: 1)
+            )
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Circle().fill(.green).frame(width: 7, height: 7)
+                    Text("SABİT KAMERA AÇIK")
+                        .font(.caption.bold())
+                        .foregroundColor(.white)
+                }
+                Text("Gözlüğün baktığı yer canlı izleniyor")
+                    .font(.caption2)
+                    .foregroundColor(Theme.textSecondary)
+            }
+
+            Spacer()
+
+            Button("Kapat") {
+                Task { await viewModel.setContinuousCamera(false) }
+            }
+            .font(.caption.bold())
+            .foregroundColor(.white)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Capsule().fill(Color.red.opacity(0.8)))
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 14).fill(.ultraThinMaterial))
+        .padding(.horizontal)
+    }
+
     // MARK: - Center Content
 
     /// Map the agent state to the orb's visual mode.
@@ -297,26 +378,28 @@ struct VoiceAgentView: View {
             Group {
                 if viewModel.agentState == .liveVideo {
                     VStack(spacing: 6) {
-                        Text("\(settingsManager.settings.openAIRealtimeModel) · \(settingsManager.settings.openAIRealtimeVoice.capitalized)")
+                        Text(glassesManager.isStreaming ? "Canlı Görüşme + Sabit Kamera" : "Canlı Sesli Görüşme Açık")
                             .font(.headline)
                             .foregroundColor(Theme.heading)
-                        Text("Tap the orb or say \"canlı modu kapat\" to exit")
+                        Text("Doğrudan konuş · Kapatmak için küreye dokun")
                             .font(.caption)
                             .foregroundColor(Theme.textSecondary)
                     }
                 } else if viewModel.agentState == .idle && settingsManager.settings.wakeWordEnabled {
                     VStack(spacing: 8) {
-                        Text("What can I see?")
+                        Text("Nakata Hazır")
                             .font(.system(size: 30, weight: .bold, design: .rounded))
                             .foregroundColor(Theme.heading)
                         if viewModel.isVoiceReady {
-                            Text("Say \"\(settingsManager.settings.wakeWord)\" or tap the orb")
+                            Text("\"\(settingsManager.settings.wakeWord)\" de, gözlük sapına dokun veya küreye bas")
                                 .font(.subheadline)
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal, 16)
                                 .foregroundColor(Theme.textSecondary)
                         } else {
                             HStack(spacing: 8) {
                                 ProgressView().tint(Theme.accent).scaleEffect(0.8)
-                                Text("Initializing voice…")
+                                Text("Ses hazırlanıyor…")
                                     .font(.subheadline)
                                     .foregroundColor(Theme.textSecondary)
                             }

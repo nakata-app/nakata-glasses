@@ -9,6 +9,7 @@
 
 import AVFoundation
 import MediaPlayer
+import UIKit
 
 @MainActor
 final class GlassesButtonService {
@@ -60,10 +61,30 @@ final class GlassesButtonService {
 
         startSilentPlayer()
         publishNowPlaying()
+        registerLifecycleObservers()
+    }
+
+    private func registerLifecycleObservers() {
+        let nc = NotificationCenter.default
+        nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.refreshNowPlaying() }
+        }
+        nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.refreshNowPlaying() }
+        }
+        nc.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+            let rawType = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) ?? 0
+            guard AVAudioSession.InterruptionType(rawValue: rawType) == .ended else { return }
+            Task { @MainActor in self?.refreshNowPlaying() }
+        }
     }
 
     func refreshNowPlaying() {
-        if player?.isPlaying == false { player?.play() }
+        if player == nil {
+            startSilentPlayer()
+        } else if player?.isPlaying == false {
+            player?.play()
+        }
         publishNowPlaying()
     }
 

@@ -10,6 +10,7 @@
 import SwiftUI
 import Speech
 import AVFoundation
+import UIKit
 
 @MainActor
 final class VoiceAgentViewModel: ObservableObject {
@@ -43,6 +44,8 @@ final class VoiceAgentViewModel: ObservableObject {
     @Published var isVoiceReady = false
     /// True while a POV demo recording (glasses video + mic audio) is in progress.
     @Published var isRecording = false
+    /// True when the user enabled continuous "Sabit Kamera" mode so the glasses camera stays open.
+    @Published var isContinuousCameraEnabled = false
     /// Transient status shown after a recording finishes ("Saved to Photos" / a failure). Auto-clears.
     @Published var recordingStatus: String?
 
@@ -87,8 +90,11 @@ final class VoiceAgentViewModel: ObservableObject {
 
     /// Frame counter for logging
     private var videoFrameCount: Int = 0
-    /// Observes Bluetooth HFP headphone/glasses connect & disconnect events while visible.
+    /// Observes Bluetooth HFP headphone/glasses connect & disconnect events.
     private var audioRouteObserver: NSObjectProtocol?
+    private var backgroundObserver: NSObjectProtocol?
+    private var foregroundObserver: NSObjectProtocol?
+    private var audioInterruptionObserver: NSObjectProtocol?
 
     // MARK: - Agent State
 
@@ -99,17 +105,17 @@ final class VoiceAgentViewModel: ObservableObject {
         case thinking
         case speaking
         case toolRunning
-        case liveVideo  // Live video mode - Gemini handles audio + video
+        case liveVideo  // Live voice (+ optional continuous camera) mode
 
         var displayText: String {
             switch self {
-            case .idle: return "Tap to start"
-            case .connecting: return "Connecting..."
-            case .listening: return "Listening..."
-            case .thinking: return "Thinking..."
-            case .speaking: return "Speaking..."
-            case .toolRunning: return "Running tool..."
-            case .liveVideo: return "Live Video"
+            case .idle: return "Başlatmak için dokun"
+            case .connecting: return "Bağlanıyor…"
+            case .listening: return "Dinliyor…"
+            case .thinking: return "Düşünüyor…"
+            case .speaking: return "Konuşuyor…"
+            case .toolRunning: return "İşlem yapılıyor…"
+            case .liveVideo: return "Nakata Canlı — Dinliyor"
             }
         }
 
@@ -133,15 +139,16 @@ final class VoiceAgentViewModel: ObservableObject {
         setupGlassesCallbacks()
         setupMeetingNotesCallbacks()
         startObservingAudioRouteChanges()
+        startObservingAppLifecycle()
         preloadLocalModelIfNeeded()
         Task { await bootstrapOpenAIFromMacBridgeIfNeeded() }
         GlassesButtonService.shared.start { [weak self] in
             self?.toggleSession()
         }
-        // Resume wake-word listening when returning to this screen. onDisappear stops it
-        // (e.g. when navigating to Settings), and the one-time .task doesn't re-run on return —
-        // so without this, the wake word stayed dead until you tapped the mic button.
-        if voiceCommandService.authorizationStatus == .authorized && !voiceCommandService.isListening {
+        if voiceCommandService.authorizationStatus == .authorized
+            && !voiceCommandService.isListening
+            && !isLiveVideoMode
+            && !meetingNotes.isActive {
             startWakeWordListening()
         }
     }
@@ -189,8 +196,122 @@ final class VoiceAgentViewModel: ObservableObject {
     }
 
     func onDisappear() {
-        stopObservingAudioRouteChanges()
-        voiceCommandService.stopListening()
+        // Keep wake-word listening, audio-route observation, and Now Playing remote-command hooks
+        // alive across tab switches (Settings/History/Meetings) and when the iPhone screen locks,
+        // so saying "Nakata" or tapping the Ray-Ban temple touchpad always wakes Nakata.
+        GlassesButtonService.shared.refreshNowPlaying()
+    }
+
+    private func startObservingAppLifecycle() {
+        let nc = NotificationCenter.default
+        if backgroundObserver == nil {
+            backgroundObserver = nc.addObserver(
+                forName: UIApplication.didEnterBackgroundNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    GlassesButtonService.shared.refreshNowPlaying()
+                    if !self.isLiveVideoMode,
+                       !self.meetingNotes.isActive,
+                       self.settingsManager.settings.wakeWordEnabled,
+                       !self.voiceCommandService.isListening {
+                        self.startWakeWordListening()
+                    }
+                }
+            }
+        }
+        if foregroundObserver == nil {
+            foregroundObserver = nc.addObserver(
+                forName: UIApplication.willEnterForegroundNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    GlassesButtonService.shared.refreshNowPlaying()
+                    if !self.isLiveVideoMode,
+                       !self.meetingNotes.isActive,
+                       self.settingsManager.settings.wakeWordEnabled,
+                       !self.voiceCommandService.isListening {
+                        self.startWakeWordListening()
+                    }
+                }
+            }
+        }
+        if audioInterruptionObserver == nil {
+            audioInterruptionObserver = nc.addObserver(
+                forName: AVAudioSession.interruptionNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] note in
+                let rawType = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) ?? 0
+                guard AVAudioSession.InterruptionType(rawValue: rawType) == .ended else { return }
+                Task { @MainActor [weak self] in
+                    guard let self, !self.meetingNotes.isActive else { return }
+                    self.applyPreferredAudioRoute()
+                    GlassesButtonService.shared.refreshNowPlaying()
+                    if self.isLiveVideoMode {
+                        if !self.audioCapture.isCapturing,
+                           AVAudioSession.sharedInstance().inputNumberOfChannels > 0 {
+                            try? self.audioCapture.startCapture()
+                        }
+                    } else if self.settingsManager.settings.wakeWordEnabled,
+                              !self.voiceCommandService.isListening {
+                        self.startWakeWordListening()
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Continuous Live Camera ("Sabit Kamera")
+
+    func toggleContinuousCamera() {
+        Task { await setContinuousCamera(!isContinuousCameraEnabled) }
+    }
+
+    func setContinuousCamera(_ enabled: Bool) async {
+        if enabled {
+            guard glassesManager.isRegistered else {
+                errorMessage = "Gözlük kamerası henüz bağlı değil. Meta AI → Developer Mode açıp Settings → Glasses → Register App yapın."
+                return
+            }
+            isContinuousCameraEnabled = true
+            if !glassesManager.isStreaming {
+                await glassesManager.startStreaming()
+            }
+            guard glassesManager.isStreaming else {
+                isContinuousCameraEnabled = false
+                return
+            }
+            // Camera streaming saturates Bluetooth HFP input, so switch mic cleanly to iPhone
+            // while keeping Bluetooth A2DP audio output on the glasses.
+            let wasCapturingLive = isLiveVideoMode && audioCapture.isCapturing
+            if wasCapturingLive { audioCapture.stopCapture() }
+            if voiceCommandService.isListening { voiceCommandService.stopListening() }
+            applyPreferredAudioRoute()
+            if wasCapturingLive, AVAudioSession.sharedInstance().inputNumberOfChannels > 0 {
+                try? audioCapture.startCapture()
+            } else if !isLiveVideoMode, settingsManager.settings.wakeWordEnabled {
+                try? voiceCommandService.startListening()
+            }
+        } else {
+            isContinuousCameraEnabled = false
+            if glassesManager.isStreaming && !isRecording {
+                await glassesManager.stopStreaming()
+            }
+            let wasCapturingLive = isLiveVideoMode && audioCapture.isCapturing
+            if wasCapturingLive { audioCapture.stopCapture() }
+            if voiceCommandService.isListening { voiceCommandService.stopListening() }
+            applyPreferredAudioRoute()
+            if wasCapturingLive, AVAudioSession.sharedInstance().inputNumberOfChannels > 0 {
+                try? audioCapture.startCapture()
+            } else if !isLiveVideoMode, settingsManager.settings.wakeWordEnabled {
+                try? voiceCommandService.startListening()
+            }
+        }
     }
 
     private func startObservingAudioRouteChanges() {
@@ -557,8 +678,8 @@ final class VoiceAgentViewModel: ObservableObject {
                 break
             }
 
-            // Stop glasses streaming (turns off LED)
-            if glassesManager.isStreaming {
+            // Stop glasses streaming unless user explicitly locked continuous camera on
+            if glassesManager.isStreaming && !isContinuousCameraEnabled && !isRecording {
                 print("[VoiceAgent] Stopping glasses stream...")
                 await glassesManager.stopStreaming()
             }
@@ -1314,11 +1435,15 @@ final class VoiceAgentViewModel: ObservableObject {
         audioCapture.targetSampleRate = Double(service.inputSampleRate)
         audioPlayback.inputSampleRate = Double(service.outputSampleRate)
 
-        // Keep continuous camera streaming OFF for Nakata Live (OpenAI Realtime): Ray-Ban Meta's
-        // Bluetooth HFP mic goes deaf while continuous camera video streams and lights the front
-        // white LED non-stop on the street. Camera photos/vision run momentarily on-demand via
-        // CapturePhotoTool ("fotoğraf çek" / "önümde ne var"), keeping Bluetooth HFP mic crystal clear.
+        // By default, keep continuous camera streaming OFF for Nakata Live (OpenAI Realtime) so
+        // the front white LED stays off and Bluetooth HFP mic stays active. When the user toggles
+        // "Sabit Kamera" (isContinuousCameraEnabled), keep/start the stream and route mic to iPhone.
         if service === openAIRealtime {
+            if isContinuousCameraEnabled && glassesManager.isRegistered {
+                if !glassesManager.isStreaming {
+                    await glassesManager.startStreaming()
+                }
+            }
             applyPreferredAudioRoute()
         } else if glassesManager.isRegistered {
             if !glassesManager.isStreaming {
@@ -1828,14 +1953,18 @@ final class VoiceAgentViewModel: ObservableObject {
         await activeLiveService?.disconnect()
         activeLiveService = nil
 
-        // Stop glasses streaming
-        if glassesManager.isStreaming {
+        // Stop glasses streaming unless continuous "Sabit Kamera" or POV recording is active
+        if glassesManager.isStreaming && !isContinuousCameraEnabled && !isRecording {
             await glassesManager.stopStreaming()
         }
 
-        // Restore video frame callback to Gemini Vision
+        // Restore video frame callback (feeds both Gemini Vision and Nakata Live frame cache)
         glassesManager.onVideoFrame = { [weak self] image in
-            self?.geminiVision.sendVideoFrame(image)
+            guard let self else { return }
+            self.geminiVision.sendVideoFrame(image)
+            if let jpegData = image.jpegData(compressionQuality: 0.65) {
+                self.openAIRealtime.sendVideoFrame(imageData: jpegData)
+            }
         }
 
         isLiveVideoMode = false
@@ -1897,6 +2026,19 @@ final class VoiceAgentViewModel: ObservableObject {
                 }
 
                 guard isFinal else { return }
+                let openCamPhrases = ["kamerayı sabit aç", "kamerayi sabit ac", "kamerayı açık tut",
+                                      "kamerayi acik tut", "canlı kamerayı aç", "canli kamerayi ac",
+                                      "sürekli kamerayı aç", "surekli kamerayi ac"]
+                let closeCamPhrases = ["kamerayı kapat", "kamerayi kapat", "sabit kamerayı kapat",
+                                       "sabit kamerayi kapat", "canlı kamerayı kapat", "canli kamerayi kapat"]
+                if openCamPhrases.contains(where: { lowerText.contains($0) }) {
+                    await self.setContinuousCamera(true)
+                    return
+                }
+                if closeCamPhrases.contains(where: { lowerText.contains($0) }) {
+                    await self.setContinuousCamera(false)
+                    return
+                }
                 if MeetingNotesLogic.isNewConversationCommand(text) {
                     let now = Date()
                     if text == self.lastProcessedCommand && now.timeIntervalSince(self.lastProcessedAt) < 4 { return }
@@ -2530,12 +2672,13 @@ final class VoiceAgentViewModel: ObservableObject {
     private func setupGlassesCallbacks() {
         print("[VoiceAgent] Setting up glasses video callbacks...")
 
-        // Connect video frames from glasses to Gemini Vision (for live feed)
-        // Note: GeminiVisionService.sendVideoFrame already throttles to 1fps
+        // Connect video frames from glasses to both Gemini Vision and Nakata Live frame cache
         glassesManager.onVideoFrame = { [weak self] image in
             guard let self else { return }
-            // Send frame to Gemini Vision for live analysis
             self.geminiVision.sendVideoFrame(image)
+            if let jpegData = image.jpegData(compressionQuality: 0.65) {
+                self.openAIRealtime.sendVideoFrame(imageData: jpegData)
+            }
 
             // Log periodically (every 30 frames = ~1 second at 30fps)
             Task { @MainActor in

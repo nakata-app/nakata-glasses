@@ -41,9 +41,25 @@ struct CapturePhotoTool: NativeTool {
         }
 
         let wasStreaming = await MainActor.run { GlassesManager.shared.isStreaming }
+        let existingLiveFrame = await MainActor.run { GlassesManager.shared.lastFrame }
         await MainActor.run {
             GlassesManager.shared.lastPhotoData = nil
-            GlassesManager.shared.lastFrame = nil
+            if !wasStreaming {
+                GlassesManager.shared.lastFrame = nil
+            }
+        }
+
+        // Fast path when continuous camera ("Sabit Kamera") is already open and the user only asked
+        // a visual question without saving a 12MP photo to the roll: answer instantly from live view.
+        if wasStreaming, !saveToPhotos, let liveImage = existingLiveFrame,
+           let liveJPEG = liveImage.jpegData(compressionQuality: 0.85) {
+            await MainActor.run {
+                OpenAIRealtimeService.shared.sendVideoFrame(imageData: liveJPEG)
+            }
+            if !question.isEmpty {
+                return await Self.describeImageWithFallback(jpeg: liveJPEG, question: question)
+            }
+            return "Canlı kamera görüntüsü alındı."
         }
 
         if !wasStreaming {
