@@ -78,17 +78,20 @@ struct PhoneControlTool: NativeTool {
             guard let url = buildDeepLink(action: action, target: target, text: text) else {
                 return "Geçerli bir uygulama bağlantısı oluşturulamadı."
             }
-            let opened = await MainActor.run { () async -> Bool in
-                await withCheckedContinuation { cont in
-                    UIApplication.shared.open(url, options: [:]) { ok in
-                        cont.resume(returning: ok)
-                    }
-                }
-            }
+            let opened = await Self.openURL(url)
             if opened {
                 return "iPhone'da \(action) açıldı."
             } else {
                 return "iPhone kilitli olduğu veya uygulama yüklü olmadığı için ekran açılamadı; kilitliyken mesaj/işlem için Mac köprüsünü kullanıyorum."
+            }
+        }
+    }
+
+    @MainActor
+    private static func openURL(_ url: URL) async -> Bool {
+        await withCheckedContinuation { cont in
+            UIApplication.shared.open(url, options: [:]) { ok in
+                cont.resume(returning: ok)
             }
         }
     }
