@@ -38,8 +38,13 @@ final class NeonService: ObservableObject {
     }
 
     func generateReply(_ text: String, imageData: Data? = nil, overrideBaseURL: String? = nil) async throws -> String {
-        let rawBase = overrideBaseURL ?? settings.neonBridgeURL
-        guard let root = Self.normalizedBaseURL(from: rawBase) else {
+        let roots: [URL]
+        if let overrideBaseURL, let explicit = Self.normalizedBaseURL(from: overrideBaseURL) {
+            roots = [explicit]
+        } else {
+            roots = await MacBridgeResolver.shared.orderedRoots(preferred: settings.neonBridgeURL)
+        }
+        guard let root = roots.first else {
             throw BackendError.notConfigured("Gemini Neon")
         }
         let model = settings.neonModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -51,8 +56,8 @@ final class NeonService: ObservableObject {
         let headers = BackendHTTP.bearer(settings.neonAuthToken)
         let reply = try await CloudChat.chatCompletionsReply(
             text: text, imageData: imageData, model: model, label: "Gemini Neon",
-            system: BackendPrompts.glassesVoice(custom: settings.userPrompt),
-            offerTools: false, maxTokens: nil
+            system: CloudChat.systemPrompt(),
+            offerTools: true, maxTokens: nil
         ) { body in
             // No retry: a repeated turn would run the bridge's agent a second time.
             try await BackendHTTP.post(url, body: body, headers: headers, timeout: Self.requestTimeout)

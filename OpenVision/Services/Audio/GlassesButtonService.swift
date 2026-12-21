@@ -30,32 +30,67 @@ final class GlassesButtonService {
         isConfigured = true
 
         let center = MPRemoteCommandCenter.shared()
-        let commands: [MPRemoteCommand] = [
+        let primaryCommands: [MPRemoteCommand] = [
             center.togglePlayPauseCommand,
             center.playCommand,
-            center.pauseCommand,
-            center.nextTrackCommand,
-            center.previousTrackCommand
+            center.pauseCommand
         ]
-        for command in commands {
+        for command in primaryCommands {
             command.isEnabled = true
             command.addTarget { [weak self] _ in
-                Task { @MainActor in self?.fire() }
+                Task { @MainActor in self?.firePrimary() }
                 return .success
             }
+        }
+
+        // Double tap on Ray-Ban temple sends AVRCP nextTrack: pause/resume background music if active,
+        // otherwise wake/toggle Nakata Live.
+        center.nextTrackCommand.isEnabled = true
+        center.nextTrackCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.fireSecondary(isTripleTap: false) }
+            return .success
+        }
+
+        // Triple tap sends AVRCP previousTrack: stop background music if active, otherwise wake Nakata.
+        center.previousTrackCommand.isEnabled = true
+        center.previousTrackCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.fireSecondary(isTripleTap: true) }
+            return .success
         }
 
         startSilentPlayer()
         publishNowPlaying()
     }
 
-    private func fire() {
+    func refreshNowPlaying() {
+        if player?.isPlaying == false { player?.play() }
+        publishNowPlaying()
+    }
+
+    private func firePrimary() {
         let now = Date()
         guard now.timeIntervalSince(lastTrigger) >= debounce else { return }
         lastTrigger = now
-        print("[GlassesButton] touchpad/media button → Nakata trigger")
+        print("[GlassesButton] single tap → Nakata trigger")
         onTrigger?()
-        // The tap flips the media state; keep the silent track "playing" so we stay Now Playing.
+        if player?.isPlaying == false { player?.play() }
+        publishNowPlaying()
+    }
+
+    private func fireSecondary(isTripleTap: Bool) {
+        let now = Date()
+        guard now.timeIntervalSince(lastTrigger) >= 0.5 else { return }
+        lastTrigger = now
+        if GlassesMediaPlayer.shared.hasActiveTrack {
+            if isTripleTap {
+                _ = GlassesMediaPlayer.shared.stop()
+            } else {
+                _ = GlassesMediaPlayer.shared.togglePlayPause()
+            }
+            if player?.isPlaying == false { player?.play() }
+            return
+        }
+        onTrigger?()
         if player?.isPlaying == false { player?.play() }
         publishNowPlaying()
     }
@@ -75,6 +110,7 @@ final class GlassesButtonService {
     }
 
     private func publishNowPlaying() {
+        guard !GlassesMediaPlayer.shared.hasActiveTrack else { return }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = [
             MPMediaItemPropertyTitle: "Nakata Glasses",
             MPMediaItemPropertyArtist: "Dokun → konuş",

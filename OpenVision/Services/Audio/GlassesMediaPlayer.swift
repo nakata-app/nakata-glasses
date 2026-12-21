@@ -5,6 +5,7 @@
 
 import AVFoundation
 import Foundation
+import MediaPlayer
 
 @MainActor
 final class GlassesMediaPlayer: ObservableObject {
@@ -12,6 +13,10 @@ final class GlassesMediaPlayer: ObservableObject {
 
     @Published private(set) var isPlaying: Bool = false
     @Published private(set) var currentTitle: String?
+
+    var hasActiveTrack: Bool {
+        player != nil && currentTitle != nil
+    }
 
     private var player: AVPlayer?
     private var endObserver: NSObjectProtocol?
@@ -22,12 +27,10 @@ final class GlassesMediaPlayer: ObservableObject {
 
     func playYouTube(query: String) async throws -> String {
         let settings = SettingsManager.shared.settings
-        let candidates = [settings.neonBridgeURL, "http://192.168.0.14:8788", "http://100.84.4.35:8788"]
+        let roots = await MacBridgeResolver.shared.orderedRoots(preferred: settings.neonBridgeURL)
         let token = settings.neonAuthToken.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        var seen = Set<String>()
-        for raw in candidates {
-            guard let root = BackendURL.root(from: raw), seen.insert(root.absoluteString).inserted else { continue }
+        for root in roots {
             var comps = URLComponents(url: root.appendingPathComponent("v1/media/youtube"), resolvingAgainstBaseURL: false)
             comps?.queryItems = [URLQueryItem(name: "q", value: query)]
             guard let resolveURL = comps?.url else { continue }
@@ -76,7 +79,10 @@ final class GlassesMediaPlayer: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
+                self?.player = nil
+                self?.currentTitle = nil
                 self?.isPlaying = false
+                GlassesButtonService.shared.refreshNowPlaying()
             }
         }
 
@@ -84,12 +90,18 @@ final class GlassesMediaPlayer: ObservableObject {
         currentTitle = title
         isPlaying = true
         av.play()
+        updateNowPlaying(playing: true)
+    }
+
+    func togglePlayPause() -> String {
+        isPlaying ? pause() : resume()
     }
 
     func pause() -> String {
         guard let player else { return "Şu an çalan bir medya yok." }
         player.pause()
         isPlaying = false
+        updateNowPlaying(playing: false)
         return "Müzik duraklatıldı."
     }
 
@@ -98,6 +110,7 @@ final class GlassesMediaPlayer: ObservableObject {
         player.volume = isDucked ? min(normalVolume, 0.18) : normalVolume
         player.play()
         isPlaying = true
+        updateNowPlaying(playing: true)
         return currentTitle.map { "Devam ediyor: \($0)" } ?? "Müzik devam ediyor."
     }
 
@@ -111,7 +124,18 @@ final class GlassesMediaPlayer: ObservableObject {
         isPlaying = false
         let old = currentTitle
         currentTitle = nil
+        GlassesButtonService.shared.refreshNowPlaying()
         return old != nil ? "Müzik kapatıldı." : "Şu an çalan bir medya yok."
+    }
+
+    private func updateNowPlaying(playing: Bool) {
+        guard let title = currentTitle else { return }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = [
+            MPMediaItemPropertyTitle: title,
+            MPMediaItemPropertyArtist: "Nakata Glasses · Çift dokun duraklat",
+            MPNowPlayingInfoPropertyPlaybackRate: playing ? 1.0 : 0.0
+        ]
+        MPNowPlayingInfoCenter.default().playbackState = playing ? .playing : .paused
     }
 
     func setVolume(percent: Int) -> String {

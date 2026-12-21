@@ -49,21 +49,63 @@ export function normalizeNeonModel(requested?: string): string {
 	return "gemini-4-neon-low";
 }
 
+interface ChatToolCall {
+	id?: string;
+	type?: string;
+	function?: {
+		name?: string;
+		arguments?: string;
+	};
+}
+
 interface ChatMessage {
 	role?: string;
 	content?: unknown;
+	tool_calls?: ChatToolCall[];
+	tool_call_id?: string;
+	name?: string;
 }
 
-export function extractPromptAndImages(messages: ChatMessage[]): {
+interface ChatToolSpec {
+	type?: string;
+	function?: {
+		name?: string;
+		description?: string;
+		parameters?: unknown;
+	};
+}
+
+export function extractPromptAndImages(
+	messages: ChatMessage[],
+	tools?: ChatToolSpec[],
+	toolChoice?: unknown,
+): {
 	prompt: string;
 	images: Array<{ ext: string; bytes: Buffer }>;
+	allowedTools: Set<string>;
 } {
 	const systemParts: string[] = [];
 	const historyLines: string[] = [];
 	const images: Array<{ ext: string; bytes: Buffer }> = [];
+	const allowedTools = new Set<string>();
 
 	for (const msg of messages) {
 		const role = (msg.role ?? "user").toLowerCase();
+		if (role === "tool") {
+			const txt = typeof msg.content === "string" ? msg.content.trim() : JSON.stringify(msg.content ?? "");
+			historyLines.push(`ToolResult(${msg.tool_call_id ?? msg.name ?? "tool"}): ${txt}`);
+			continue;
+		}
+		if (role === "assistant" && Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) {
+			const calls = msg.tool_calls
+				.map((tc) => `${tc.function?.name ?? "tool"}(${tc.function?.arguments ?? "{}"})`)
+				.join(", ");
+			historyLines.push(`AssistantToolCall: ${calls}`);
+			if (typeof msg.content === "string" && msg.content.trim()) {
+				historyLines.push(`Assistant: ${msg.content.trim()}`);
+			}
+			continue;
+		}
 		if (typeof msg.content === "string") {
 			if (role === "system") systemParts.push(msg.content.trim());
 			else historyLines.push(`${role === "assistant" ? "Assistant" : "User"}: ${msg.content.trim()}`);
@@ -95,11 +137,79 @@ export function extractPromptAndImages(messages: ChatMessage[]): {
 	const header =
 		systemParts.join("\n\n") ||
 		"You are Nakata speaking through Ray-Ban Meta Gen 3 smart glasses. Reply concisely in 1-3 short spoken sentences in the same language as the user (default Turkish if ambiguous), with no markdown formatting chrome.";
-	const transcript = historyLines.slice(-10).join("\n");
+	const transcript = historyLines.slice(-14).join("\n");
+
+	let toolBlock = "";
+	const activeTools = Array.isArray(tools) && toolChoice !== "none" ? tools : [];
+	if (activeTools.length > 0) {
+		const compactSpecs: Array<{ name: string; description: string; parameters: unknown }> = [];
+		for (const t of activeTools) {
+			const fn = t?.function;
+			const name = (fn?.name ?? "").trim();
+			if (!name) continue;
+			allowedTools.add(name);
+			compactSpecs.push({
+				name,
+				description: (fn?.description ?? "").trim(),
+				parameters: fn?.parameters ?? {},
+			});
+		}
+		if (compactSpecs.length > 0) {
+			toolBlock =
+				`\n\nAvailable client tools (JSON schema):\n${JSON.stringify(compactSpecs)}\n\n` +
+				`TOOL CALLING CONTRACT:\n` +
+				`- Do NOT run any local CLI/workspace/shell tools yourself (only read_file if an explicit camera frame path is attached).\n` +
+				`- If fulfilling the user's latest turn requires calling one or more client tools above (and their ToolResult is not already shown in Conversation), output ONLY a raw JSON object with zero prose and no markdown fences:\n` +
+				`  {"tool_calls":[{"name":"<tool_name>","arguments":{...}}]}\n` +
+				`- Otherwise (or after ToolResult is present), output ONLY the short spoken answer in plain text (no JSON, no markdown).`;
+		}
+	}
+
 	return {
-		prompt: `${header}\n\nConversation:\n${transcript}\n\nReply directly with only the spoken answer:`,
+		prompt: `${header}${toolBlock}\n\nConversation:\n${transcript}\n\nResponse:`,
 		images,
+		allowedTools,
 	};
+}
+
+export function parseBridgeToolCalls(
+	rawReply: string,
+	allowedTools: Set<string>,
+): Array<{ id: string; type: "function"; function: { name: string; arguments: string } }> | null {
+	if (allowedTools.size === 0) return null;
+	let trimmed = rawReply.trim();
+	const fenceMatch = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
+	if (fenceMatch) trimmed = fenceMatch[1]!.trim();
+	if (!trimmed.startsWith("{")) {
+		const start = trimmed.indexOf('{"tool_calls"');
+		const end = trimmed.lastIndexOf("}");
+		if (start >= 0 && end > start) {
+			trimmed = trimmed.slice(start, end + 1);
+		} else {
+			return null;
+		}
+	}
+	try {
+		const parsed = JSON.parse(trimmed) as {
+			tool_calls?: Array<{ name?: string; arguments?: unknown; function?: { name?: string; arguments?: unknown } }>;
+		};
+		if (!Array.isArray(parsed.tool_calls) || parsed.tool_calls.length === 0) return null;
+		const out: Array<{ id: string; type: "function"; function: { name: string; arguments: string } }> = [];
+		for (const item of parsed.tool_calls) {
+			const name = String(item.name ?? item.function?.name ?? "").trim();
+			if (!name || !allowedTools.has(name)) continue;
+			const rawArgs = item.arguments ?? item.function?.arguments ?? {};
+			const argStr = typeof rawArgs === "string" ? rawArgs : JSON.stringify(rawArgs);
+			out.push({
+				id: `call_${randomUUID().replace(/-/g, "").slice(0, 16)}`,
+				type: "function",
+				function: { name, arguments: argStr },
+			});
+		}
+		return out.length > 0 ? out : null;
+	} catch {
+		return null;
+	}
 }
 
 async function runAgyPrompt(model: string, prompt: string, imagePaths: string[]): Promise<string> {
@@ -613,15 +723,41 @@ if (import.meta.main) {
 					const body = (await req.json()) as {
 						model?: string;
 						messages?: ChatMessage[];
+						tools?: ChatToolSpec[];
+						tool_choice?: unknown;
 					};
 					const model = normalizeNeonModel(body.model);
-					const { prompt, images } = extractPromptAndImages(body.messages ?? []);
+					const { prompt, images, allowedTools } = extractPromptAndImages(
+						body.messages ?? [],
+						body.tools,
+						body.tool_choice,
+					);
 					for (const img of images) {
 						const filePath = join(FRAME_DIR, `frame-${randomUUID()}.${img.ext}`);
 						writeFileSync(filePath, img.bytes, { mode: 0o600 });
 						writtenFiles.push(filePath);
 					}
 					const reply = await runAgyPrompt(model, prompt, writtenFiles);
+					const toolCalls = parseBridgeToolCalls(reply, allowedTools);
+					if (toolCalls) {
+						return jsonResponse({
+							id: `chatcmpl-${randomUUID()}`,
+							object: "chat.completion",
+							created: Math.floor(Date.now() / 1000),
+							model,
+							choices: [
+								{
+									index: 0,
+									message: {
+										role: "assistant",
+										content: null,
+										tool_calls: toolCalls,
+									},
+									finish_reason: "tool_calls",
+								},
+							],
+						});
+					}
 					return jsonResponse({
 						id: `chatcmpl-${randomUUID()}`,
 						object: "chat.completion",

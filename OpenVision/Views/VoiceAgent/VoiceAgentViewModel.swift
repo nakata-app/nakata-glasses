@@ -56,6 +56,8 @@ final class VoiceAgentViewModel: ObservableObject {
     /// The live-video backend currently driving audio/video (Gemini or OpenAI Realtime).
     /// Set when live video mode starts; used by stop/callbacks so both backends route correctly.
     private var activeLiveService: (any LiveVideoService)?
+    /// Buffers a trailing spoken command when the user wakes Nakata in a single breath ("Nakata Daft Punk aç").
+    private var pendingWakeLiveCommand: String?
     /// Prevents duplicate realtime transcripts from resetting the same conversation twice.
     private var isResettingLiveConversation = false
     private var conversationGeneration = 0
@@ -737,9 +739,22 @@ final class VoiceAgentViewModel: ObservableObject {
             guard let self else { return }
             print("[VoiceAgent] Command captured: \(command)")
 
-            // IMPORTANT: Only process commands when session is active
-            // This prevents processing stale commands after session ends
+            // IMPORTANT: Only process commands when session is active — except when a one-breath
+            // wake phrase ("Nakata <komut>") arrives right as Nakata Live (OpenAI Realtime) is waking.
             guard self.isSessionActive else {
+                let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty,
+                   self.settingsManager.settings.isOpenAIAPIAvailable,
+                   self.settingsManager.settings.openAILiveByDefault {
+                    print("[VoiceAgent] One-breath wake command routed to Nakata Live: \(trimmed)")
+                    if self.isLiveVideoMode {
+                        self.openAIRealtime.submitTextTurn(trimmed)
+                    } else {
+                        self.pendingWakeLiveCommand = trimmed
+                        Task { await self.startLiveVideoMode() }
+                    }
+                    return
+                }
                 print("[VoiceAgent] Ignoring command - session not active")
                 return
             }
@@ -1299,9 +1314,13 @@ final class VoiceAgentViewModel: ObservableObject {
         audioCapture.targetSampleRate = Double(service.inputSampleRate)
         audioPlayback.inputSampleRate = Double(service.outputSampleRate)
 
-        // Start glasses camera streaming when DAT is registered; otherwise attach Bluetooth HFP
-        // audio directly so OpenAI Realtime / Gemini Live work hands-free over Bluetooth audio.
-        if glassesManager.isRegistered {
+        // Keep continuous camera streaming OFF for Nakata Live (OpenAI Realtime): Ray-Ban Meta's
+        // Bluetooth HFP mic goes deaf while continuous camera video streams and lights the front
+        // white LED non-stop on the street. Camera photos/vision run momentarily on-demand via
+        // CapturePhotoTool ("fotoğraf çek" / "önümde ne var"), keeping Bluetooth HFP mic crystal clear.
+        if service === openAIRealtime {
+            applyPreferredAudioRoute()
+        } else if glassesManager.isRegistered {
             if !glassesManager.isStreaming {
                 await glassesManager.startStreaming()
             }
@@ -1369,6 +1388,11 @@ final class VoiceAgentViewModel: ObservableObject {
         // Subtle tactile + chime cue (never speak TTS into the active Realtime microphone!)
         HapticFeedback.medium()
         soundService.playWakeWordSound()
+
+        if service === openAIRealtime, let queued = pendingWakeLiveCommand {
+            pendingWakeLiveCommand = nil
+            openAIRealtime.submitTextTurn(queued)
+        }
     }
 
     /// Resolve which live-video backend to use, or nil if none is configured.
@@ -1838,7 +1862,6 @@ final class VoiceAgentViewModel: ObservableObject {
         }
 
         print("[VoiceAgent] Live video mode stopped")
-        ttsService.speak("Live video mode ended")
     }
 
     /// Setup live backend callbacks for audio/transcription (Gemini Live or OpenAI Realtime)

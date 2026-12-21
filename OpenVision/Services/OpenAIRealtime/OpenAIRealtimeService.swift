@@ -100,6 +100,9 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
     private var isSpeakingProgressCue: Bool = false
     private var isSessionReady: Bool = false
     private var inputTranscriptionDeltas: [String: String] = [:]
+    /// Circuit-breaker: if the OpenAI key only has Realtime voice budget (401/403/429/quota on Chat),
+    /// route subsequent voice turns straight to $0 OAuth Gemini Neon (with full tool-calling) in 0ms.
+    private var openAIChatCircuitBrokenForKey: String?
 
     // MARK: - Video Frame Cache (passed directly to Frontier Brain)
 
@@ -298,6 +301,25 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
 
     // MARK: - Frontier Brain Delegation & Verbatim Speech
 
+    /// Dispatches a text command captured during a one-breath wake phrase ("Nakata Daft Punk aç")
+    /// as soon as the Realtime WebSocket session is ready to synthesize the spoken reply.
+    func submitTextTurn(_ rawText: String) {
+        let cleaned = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return }
+        Task { @MainActor [weak self] in
+            for _ in 0..<30 {
+                guard let self else { return }
+                if self.connectionState.isUsable && self.isSessionReady {
+                    self.lastActivityAt = Date()
+                    self.onInputTranscription?(cleaned, true)
+                    self.handleCompletedUserTranscript(cleaned)
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+        }
+    }
+
     private func handleCompletedUserTranscript(_ rawTranscript: String) {
         let cleaned = rawTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
         let letterCount = cleaned.unicodeScalars.filter { CharacterSet.letters.contains($0) }.count
@@ -372,11 +394,25 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
             break
         }
 
-        // Primary Frontier Brain: GPT-6.3-Astra (reasoning_effort: low) + NakataMacTool + WebSearch + iPhone tools
+        // Primary Frontier Brain: GPT-6.3-Astra (reasoning_effort: low) + NakataMacTool + WebSearch + iPhone tools.
+        // If this OpenAI key is Realtime-only / out of Chat quota, skip straight to $0 OAuth Neon (with full tools).
+        if openAIChatCircuitBrokenForKey == apiKey {
+            if let neonReply = try? await queryNeonWithCandidates(transcript, imageData: imageData) {
+                return neonReply
+            }
+        }
+
         do {
             return try await OpenAIService.shared.generateReply(transcript, imageData: imageData)
         } catch {
-            print("[OpenAIRealtime] OpenAI brain error (\(error.localizedDescription)) — trying Mac Neon OAuth fallback")
+            let errLower = error.localizedDescription.lowercased()
+            if ["quota", "429", "401", "403", "insufficient", "billing", "access", "not found", "model_not_found"]
+                .contains(where: { errLower.contains($0) }) {
+                print("[OpenAIRealtime] OpenAI Chat circuit-breaker tripped → routing straight to $0 Neon OAuth with tools")
+                openAIChatCircuitBrokenForKey = apiKey
+            } else {
+                print("[OpenAIRealtime] OpenAI brain error (\(error.localizedDescription)) — trying Mac Neon OAuth fallback")
+            }
             if let fallback = try? await queryNeonWithCandidates(transcript, imageData: imageData) {
                 return fallback
             }
@@ -385,11 +421,9 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
     }
 
     private func queryNeonWithCandidates(_ text: String, imageData: Data?) async throws -> String {
-        let candidates = [settings.neonBridgeURL, "http://192.168.0.14:8788", "http://100.84.4.35:8788"]
+        let roots = await MacBridgeResolver.shared.orderedRoots(preferred: settings.neonBridgeURL)
         var lastError: Error = BackendError.notConfigured("Gemini Neon")
-        var seen = Set<String>()
-        for raw in candidates {
-            guard let root = BackendURL.root(from: raw), seen.insert(root.absoluteString).inserted else { continue }
+        for root in roots {
             do {
                 return try await NeonService.shared.generateReply(text, imageData: imageData, overrideBaseURL: root.absoluteString)
             } catch {
@@ -442,6 +476,7 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
         isSpeakingProgressCue = false
         isModelSpeaking = false
         isProcessing = false
+        GlassesMediaPlayer.shared.setDucked(false)
         onInterrupted?()
         Task { try? await sendJSON(["type": "response.cancel"]) }
     }
@@ -592,9 +627,9 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
     }
 
     nonisolated static func fetchBootstrapFromBridge(candidateURLs: [String], token: String) async -> BootstrapPayload? {
-        var seen = Set<String>()
-        for raw in candidateURLs {
-            guard let root = BackendURL.root(from: raw), seen.insert(root.absoluteString).inserted else { continue }
+        let preferred = candidateURLs.first ?? ""
+        let roots = await MacBridgeResolver.shared.orderedRoots(preferred: preferred)
+        for root in roots {
             var req = URLRequest(url: root.appendingPathComponent("openai/bootstrap"))
             req.timeoutInterval = 3.5
             let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)

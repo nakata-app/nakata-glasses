@@ -57,12 +57,10 @@ struct NakataMacTool: NativeTool {
             let s = SettingsManager.shared.settings
             return (s.neonBridgeURL, s.neonAuthToken)
         }
-        let candidates = [bridgeURL, "http://192.168.0.14:8788", "http://100.84.4.35:8788"]
+        let roots = await MacBridgeResolver.shared.orderedRoots(preferred: bridgeURL)
         let timeout: TimeInterval = (action == "nakata_agent") ? 75.0 : 8.0
 
-        var seen = Set<String>()
-        for raw in candidates {
-            guard let root = BackendURL.root(from: raw), seen.insert(root.absoluteString).inserted else { continue }
+        for root in roots {
             var req = URLRequest(url: root.appendingPathComponent("v1/mac/task"))
             req.httpMethod = "POST"
             req.timeoutInterval = timeout

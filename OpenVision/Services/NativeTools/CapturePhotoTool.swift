@@ -10,8 +10,9 @@ import UIKit
 struct CapturePhotoTool: NativeTool {
     let name = "capture_photo"
     let description = """
-    Take a photo from the user's Ray-Ban smart glasses camera, optionally save it to the iPhone Photos library (save_to_photos: true, default true when user says 'fotoğraf çek'), \
-    and optionally analyze/describe what is in front of the user (question). Call this whenever the user says 'fotoğraf çek', 'bunu kaydet', 'karşımda ne var', 'önümde ne yazıyor', or 'şuna bir bak'.
+    Capture a high-resolution photo from the user's Ray-Ban smart glasses camera. \
+    Set save_to_photos: true when the user explicitly asks to take/save a photo ('fotoğraf çek', 'bunu kaydet'); \
+    set save_to_photos: false and pass 'question' when the user only asks what they are looking at ('karşımda ne var', 'önümde ne yazıyor', 'şuna bir bak', 'bu ne').
     """
 
     var parametersSchema: [String: Any] {
@@ -20,7 +21,7 @@ struct CapturePhotoTool: NativeTool {
             "properties": [
                 "save_to_photos": [
                     "type": "boolean",
-                    "description": "True to save the captured photo into the iPhone Photos library."
+                    "description": "True to save the photo to iPhone Photos (default true for 'fotoğraf çek', false for pure visual questions)."
                 ],
                 "question": [
                     "type": "string",
@@ -31,35 +32,53 @@ struct CapturePhotoTool: NativeTool {
     }
 
     func execute(args: [String: Any]) async throws -> String {
-        let saveToPhotos = (args["save_to_photos"] as? Bool) ?? true
         let question = ((args["question"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let saveToPhotos = (args["save_to_photos"] as? Bool) ?? question.isEmpty
 
         let isRegistered = await MainActor.run { GlassesManager.shared.isRegistered }
         guard isRegistered else {
-            return "Gözlük kamerası henüz Meta AI Developer Mode ile eşleştirilmemiş; Ayarlar, Gözlük menüsünden bir kez Register App yapınca gözlük kamerasından fotoğraf çekebilirim."
+            return "Gözlük kamerası henüz Meta AI Developer Mode ile eşleştirilmemiş; Ayarlar, Gözlük menüsünden bir kez Register App yapınca gözlük kamerasını kullanabilirim."
         }
 
         let wasStreaming = await MainActor.run { GlassesManager.shared.isStreaming }
+        await MainActor.run {
+            GlassesManager.shared.lastPhotoData = nil
+            GlassesManager.shared.lastFrame = nil
+        }
+
         if !wasStreaming {
             await GlassesManager.shared.startStreaming()
         }
 
-        await MainActor.run { GlassesManager.shared.lastFrame = nil }
-        var capturedImage: UIImage?
-        for _ in 0..<28 {
-            if let img = await MainActor.run(body: { GlassesManager.shared.lastFrame }) {
-                capturedImage = img
+        // Wait briefly for the momentary Wi-Fi camera stream to become ready, then trigger real high-res JPEG capture.
+        for _ in 0..<22 {
+            let ready = await MainActor.run { GlassesManager.shared.isStreaming && GlassesManager.shared.lastFrame != nil }
+            if ready { break }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+
+        await GlassesManager.shared.capturePhoto()
+
+        var highResJPEG: Data?
+        for _ in 0..<25 {
+            if let data = await MainActor.run(body: { GlassesManager.shared.lastPhotoData }) {
+                highResJPEG = data
                 break
             }
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
 
+        let fallbackFrame = await MainActor.run { GlassesManager.shared.lastFrame }
+
         if !wasStreaming {
             await GlassesManager.shared.stopStreaming()
         }
 
-        guard let image = capturedImage, let jpeg = image.jpegData(compressionQuality: 0.85) else {
-            return "Gözlük kamerasından kare alınamadı, gözlüğün açık olduğundan emin olup tekrar dene."
+        let finalJPEG: Data? = highResJPEG ?? fallbackFrame?.jpegData(compressionQuality: 0.88)
+        let finalImage: UIImage? = (highResJPEG.flatMap { UIImage(data: $0) }) ?? fallbackFrame
+
+        guard let jpeg = finalJPEG, let image = finalImage else {
+            return "Gözlük kamerasından görüntü alınamadı, gözlüğün açık olduğundan emin olup tekrar dene."
         }
 
         await MainActor.run {
@@ -73,7 +92,8 @@ struct CapturePhotoTool: NativeTool {
         }
 
         if !question.isEmpty {
-            if let analysis = try? await Self.describeImage(jpeg: jpeg, question: question) {
+            let analysis = await Self.describeImageWithFallback(jpeg: jpeg, question: question)
+            if !analysis.isEmpty {
                 return savedNote.isEmpty ? analysis : "\(savedNote) \(analysis)"
             }
         }
@@ -94,29 +114,58 @@ struct CapturePhotoTool: NativeTool {
     }
 
     @MainActor
-    private static func describeImage(jpeg: Data, question: String) async throws -> String {
+    private static func describeImageWithFallback(jpeg: Data, question: String) async -> String {
         let settings = SettingsManager.shared.settings
-        guard let url = URL(string: "\(settings.openAIBaseURL)/chat/completions"),
-              !settings.openAIAPIKey.isEmpty else {
-            return ""
+        let visionSystem = "Gözlük kamerasından çekilen fotoğrafı kullanıcının sorusuna göre 1-2 kısa, net, doğal Türkçe cümlede, emojisiz ve markdown'sız anlat."
+
+        if settings.aiBackend != .neon,
+           let url = URL(string: "\(settings.openAIBaseURL)/chat/completions"),
+           !settings.openAIAPIKey.isEmpty {
+            let apiKey = settings.openAIAPIKey
+            if let reply = try? await CloudChat.chatCompletionsReply(
+                text: question,
+                imageData: jpeg,
+                model: settings.openAIModel,
+                label: "Vision",
+                system: visionSystem,
+                offerTools: false,
+                maxTokens: 300,
+                send: { body in
+                    var req = URLRequest(url: url)
+                    req.httpMethod = "POST"
+                    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                    req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+                    req.httpBody = body
+                    req.timeoutInterval = 25
+                    return try await CloudChat.dataWithRetry(for: req)
+                }
+            ), !reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return reply
+            }
         }
-        let apiKey = settings.openAIAPIKey
-        return try await CloudChat.chatCompletionsReply(
-            text: question,
-            imageData: jpeg,
-            model: settings.openAIModel,
-            label: "Vision",
-            system: "Gözlük kamerasından çekilen fotoğrafı 1-2 kısa, doğal Türkçe cümlede, emojisiz ve markdown'sız anlat.",
-            offerTools: false,
-            maxTokens: 300
-        ) { body in
-            var req = URLRequest(url: url)
-            req.httpMethod = "POST"
-            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-            req.httpBody = body
-            req.timeoutInterval = 30
-            return try await CloudChat.dataWithRetry(for: req)
+
+        // $0 free OAuth multimodal fallback on Mac mini Neon bridge (`gemini-4-neon-low`).
+        let roots = await MacBridgeResolver.shared.orderedRoots(preferred: settings.neonBridgeURL)
+        let headers = BackendHTTP.bearer(settings.neonAuthToken)
+        let neonModel = settings.neonModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "gemini-4-neon-low" : settings.neonModel
+        for root in roots {
+            let url = root.appendingPathComponent("v1/chat/completions")
+            if let reply = try? await CloudChat.chatCompletionsReply(
+                text: question,
+                imageData: jpeg,
+                model: neonModel,
+                label: "Neon Vision",
+                system: visionSystem,
+                offerTools: false,
+                maxTokens: nil,
+                send: { body in
+                    try await BackendHTTP.post(url, body: body, headers: headers, timeout: 45)
+                }
+            ), !reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return reply
+            }
         }
+        return ""
     }
 }

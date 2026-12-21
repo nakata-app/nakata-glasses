@@ -41,6 +41,65 @@ enum BackendURL {
     }
 }
 
+/// Races LAN (`192.168.0.14:8788`) and Tailscale (`100.84.4.35:8788`) `/health` probes in parallel
+/// (1.2s fast probe, cached for 45s) so stepping outside onto 5G + Tailscale never blocks 8-20s
+/// waiting for the unreachable home LAN IP to time out first.
+actor MacBridgeResolver {
+    static let shared = MacBridgeResolver()
+    static let defaultEndpoints = ["http://192.168.0.14:8788", "http://100.84.4.35:8788"]
+
+    private var cachedRoot: URL?
+    private var cachedAt: Date = .distantPast
+    private let cacheTTL: TimeInterval = 45
+
+    func orderedRoots(preferred: String) async -> [URL] {
+        var candidates: [URL] = []
+        var seen = Set<String>()
+        for raw in [preferred] + Self.defaultEndpoints {
+            if let root = BackendURL.root(from: raw), seen.insert(root.absoluteString).inserted {
+                candidates.append(root)
+            }
+        }
+        guard candidates.count > 1 else { return candidates }
+
+        if let hit = cachedRoot,
+           Date().timeIntervalSince(cachedAt) < cacheTTL,
+           candidates.contains(hit) {
+            return [hit] + candidates.filter { $0 != hit }
+        }
+
+        let winner: URL? = await withTaskGroup(of: URL?.self) { group in
+            for root in candidates {
+                group.addTask {
+                    var req = URLRequest(url: root.appendingPathComponent("health"))
+                    req.timeoutInterval = 1.2
+                    do {
+                        let (_, resp) = try await URLSession.shared.data(for: req)
+                        if (resp as? HTTPURLResponse)?.statusCode == 200 {
+                            return root
+                        }
+                    } catch {}
+                    return nil
+                }
+            }
+            for await res in group {
+                if let win = res {
+                    group.cancelAll()
+                    return win
+                }
+            }
+            return nil
+        }
+
+        if let winner {
+            cachedRoot = winner
+            cachedAt = Date()
+            return [winner] + candidates.filter { $0 != winner }
+        }
+        return candidates
+    }
+}
+
 // MARK: - HTTP
 
 enum BackendHTTP {
