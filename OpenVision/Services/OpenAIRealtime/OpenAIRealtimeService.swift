@@ -99,6 +99,7 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
     private var brainTurnGeneration: Int = 0
     private var playback = SpeechPlayback()
     private var isSessionReady: Bool = false
+    private var usingSilenceFallback = false
     private var inputTranscriptionDeltas: [String: String] = [:]
     /// Circuit-breaker: if the OpenAI key only has Realtime voice budget (401/403/429/quota on Chat),
     /// route subsequent voice turns straight to $0 OAuth Gemini Neon (with full tool-calling) in 0ms.
