@@ -92,6 +92,10 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
     private var urlSession: URLSession?
     private var receiveTask: Task<Void, Never>?
     private var brainTask: Task<Void, Never>?
+    private var idleWatchdogTask: Task<Void, Never>?
+    private var lastActivityAt: Date = Date()
+    /// Auto-closes the paid Realtime audio stream after 45s of total silence so pocket/idle time costs $0.00.
+    private let idleAutoSleepSeconds: TimeInterval = 45
     private var brainTurnGeneration: Int = 0
     private var isSpeakingProgressCue: Bool = false
     private var isSessionReady: Bool = false
@@ -150,6 +154,8 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
             guard isSessionReady else { throw AIBackendError.connectionFailed }
 
             connectionState = .connected
+            lastActivityAt = Date()
+            startIdleWatchdog()
             onConnectionStateChanged?(connectionState)
             print("[OpenAIRealtime] Connected (Decoupled Vocal-Cord + Frontier Brain mode)")
 
@@ -194,8 +200,11 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
     }
 
     private func closeWebSocket() {
+        idleWatchdogTask?.cancel()
+        idleWatchdogTask = nil
         brainTask?.cancel()
         brainTask = nil
+        GlassesMediaPlayer.shared.setDucked(false)
         receiveTask?.cancel()
         receiveTask = nil
         webSocket?.cancel(with: .normalClosure, reason: nil)
@@ -390,7 +399,28 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
         throw lastError
     }
 
+    private func startIdleWatchdog() {
+        idleWatchdogTask?.cancel()
+        idleWatchdogTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                guard let self, self.connectionState.isUsable else { break }
+                if self.isProcessing || self.isModelSpeaking {
+                    self.lastActivityAt = Date()
+                    continue
+                }
+                if Date().timeIntervalSince(self.lastActivityAt) >= self.idleAutoSleepSeconds {
+                    print("[OpenAIRealtime] 45s idle silence — auto-sleeping Realtime socket ($0 standby)")
+                    await self.disconnect()
+                    break
+                }
+            }
+        }
+    }
+
     private func speakVerbatim(_ text: String, updateTranscript: Bool) async throws {
+        lastActivityAt = Date()
+        GlassesMediaPlayer.shared.setDucked(true)
         if updateTranscript {
             onOutputTranscription?(text)
         }
@@ -482,6 +512,8 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
 
         case "input_audio_buffer.speech_started":
             // Instant barge-in: flush queued audio playback, cancel in-flight brain call & active speech.
+            lastActivityAt = Date()
+            GlassesMediaPlayer.shared.setDucked(true)
             cancelActiveTurn()
             isProcessing = true
 
@@ -512,11 +544,13 @@ final class OpenAIRealtimeService: ObservableObject, LiveVideoService {
             }
 
         case "response.done":
+            lastActivityAt = Date()
             isModelSpeaking = false
             if isSpeakingProgressCue {
                 isSpeakingProgressCue = false
             } else {
                 isProcessing = false
+                GlassesMediaPlayer.shared.setDucked(false)
                 onTurnComplete?()
             }
 

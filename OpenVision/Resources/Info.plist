@@ -61,10 +61,15 @@
         </dict>
     </array>
 
-    <!-- Queried URL Schemes (Meta AI app) -->
+    <!-- Queried URL Schemes (Meta AI & Phone Control apps) -->
     <key>LSApplicationQueriesSchemes</key>
     <array>
         <string>fb-viewapp</string>
+        <string>whatsapp</string>
+        <string>instagram</string>
+        <string>spotify</string>
+        <string>youtube</string>
+        <string>shortcuts</string>
     </array>
 
     <!-- Required Device Capabilities -->

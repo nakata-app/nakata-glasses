@@ -146,29 +146,44 @@ final class VoiceAgentViewModel: ObservableObject {
 
     /// Auto-pulls the local OpenAI GPT Live key from the Mac mini bridge once on LAN/Tailscale so
     /// the iPhone stores it in iOS Keychain without manual typing, and selects GPT Live ready-to-go.
+    /// Retries twice so the first-launch iOS Local Network permission dialog never causes a miss.
     private func bootstrapOpenAIFromMacBridgeIfNeeded() async {
-        guard settingsManager.settings.openAIAPIKey.isEmpty else { return }
+        // Also upgrade existing installs still pointing at the 3x pricier flagship vocal-cord model
+        // to the gagged mini vocal-cord synthesizer (intelligence now runs on Frontier Brain).
+        if !settingsManager.settings.openAIAPIKey.isEmpty {
+            if settingsManager.settings.openAIRealtimeModel == "gpt-realtime-2.1" {
+                settingsManager.settings.openAIRealtimeModel = "gpt-realtime-2.1-mini"
+                settingsManager.saveNow()
+            }
+            return
+        }
         let candidates = [
             settingsManager.settings.neonBridgeURL,
             "http://192.168.0.14:8788",
             "http://100.84.4.35:8788"
         ]
-        guard let payload = await OpenAIRealtimeService.fetchBootstrapFromBridge(
-            candidateURLs: candidates,
-            token: settingsManager.settings.neonAuthToken
-        ) else { return }
+        let retryDelaysNs: [UInt64] = [0, 5_000_000_000, 12_000_000_000]
+        for delay in retryDelaysNs {
+            if delay > 0 { try? await Task.sleep(nanoseconds: delay) }
+            guard settingsManager.settings.openAIAPIKey.isEmpty else { return }
+            guard let payload = await OpenAIRealtimeService.fetchBootstrapFromBridge(
+                candidateURLs: candidates,
+                token: settingsManager.settings.neonAuthToken
+            ) else { continue }
 
-        settingsManager.settings.openAIAuthMode = .apiKey
-        settingsManager.settings.openAIAPIKey = payload.apiKey
-        settingsManager.settings.openAIRealtimeModel = payload.realtimeModel
-        settingsManager.settings.openAIModel = payload.chatModel
-        settingsManager.settings.openAIRealtimeVoice = payload.voice
-        settingsManager.settings.openAILiveByDefault = true
-        if settingsManager.settings.aiBackend == .neon {
-            settingsManager.settings.aiBackend = .openAI
+            settingsManager.settings.openAIAuthMode = .apiKey
+            settingsManager.settings.openAIAPIKey = payload.apiKey
+            settingsManager.settings.openAIRealtimeModel = payload.realtimeModel
+            settingsManager.settings.openAIModel = payload.chatModel
+            settingsManager.settings.openAIRealtimeVoice = payload.voice
+            settingsManager.settings.openAILiveByDefault = true
+            if settingsManager.settings.aiBackend == .neon {
+                settingsManager.settings.aiBackend = .openAI
+            }
+            settingsManager.saveNow()
+            print("[VoiceAgent] ✓ Auto-synced GPT Live key (\(payload.realtimeModel)) from Mac mini bridge")
+            return
         }
-        settingsManager.saveNow()
-        print("[VoiceAgent] ✓ Auto-synced GPT Live key (\(payload.realtimeModel)) from Mac mini bridge")
     }
 
     func onDisappear() {

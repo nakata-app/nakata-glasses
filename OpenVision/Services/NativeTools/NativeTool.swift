@@ -60,6 +60,9 @@ final class NativeToolRegistry {
             DocumentSearchTool(),
             MeetingsTool(),
             NakataMacTool(),
+            GlassesMediaTool(),
+            PhoneControlTool(),
+            CapturePhotoTool(),
         ]
         var map: [String: NativeTool] = [:]
         for t in all { map[t.name] = t }

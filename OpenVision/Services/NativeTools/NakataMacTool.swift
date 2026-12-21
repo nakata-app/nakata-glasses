@@ -14,7 +14,8 @@ struct NakataMacTool: NativeTool {
     'spotify_pause', 'spotify_next', 'spotify_prev', 'spotify_status', \
     'mac_volume' ('value': '0'-'100', '+15', '-15', or 'mute'), \
     'mac_open' ('target': app name like 'Spotify'/'WhatsApp'/'Safari' or a full https:// URL, e.g. YouTube), \
-    'nakata_agent' ('task': full natural-language instruction for Nakata on the Mac — e.g. reading/sending WhatsApp or iMessage, checking servers/repos, controlling the screen/browser, running commands).
+    'imessage_send' ('target': phone/email/handle, 'task': message body), \
+    'nakata_agent' ('task': full natural-language instruction for Nakata on the Mac — e.g. reading/sending WhatsApp or Instagram DMs, controlling iPhone Mirroring or Mac screen via CUA, checking servers/repos, running commands).
     """
 
     var parametersSchema: [String: Any] {
@@ -25,7 +26,7 @@ struct NakataMacTool: NativeTool {
                     "type": "string",
                     "enum": [
                         "spotify_play", "spotify_pause", "spotify_next", "spotify_prev", "spotify_status",
-                        "mac_volume", "mac_open", "nakata_agent"
+                        "mac_volume", "mac_open", "imessage_send", "nakata_agent"
                     ],
                     "description": "Which Mac / app action to run."
                 ],

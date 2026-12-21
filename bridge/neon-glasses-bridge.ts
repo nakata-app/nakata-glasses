@@ -304,33 +304,176 @@ async function handleMacTask(body: Record<string, unknown>): Promise<string> {
 		await runOsascript(`tell application "${safe}" to activate`);
 		return `Mac'te ${safe} açıldı.`;
 	}
+	if (action === "imessage_send") {
+		const recipient = target.replace(/["\\]/g, "");
+		const msgText = (task || query || value).replace(/["\\]/g, "");
+		if (!recipient || !msgText) return "iMessage için alıcı ve mesaj metni gerekli.";
+		await runOsascript(
+			`tell application "Messages"\nset targetService to 1st account whose service type = iMessage\nset targetBuddy to participant "${recipient}" of targetService\nsend "${msgText}" to targetBuddy\nend tell`,
+			10_000,
+		);
+		return `${recipient} kişisine iMessage gönderildi.`;
+	}
 
-	// Default: delegate full task (WhatsApp, iMessage, browser/CUA, repo, terminal) to Nakata Gateway (:8787)
+	// Full agentic Mac / WhatsApp / Instagram / iPhone Mirroring / terminal / workspace execution
+	// via FREE Google AI Pro OAuth (`agy --model gemini-4-neon-low`) in /Users/macmini.
 	const instruction = task || query || target;
 	if (!instruction) return "Görev metni boş.";
-	const gwToken = readNakataGatewayToken();
-	const headers: Record<string, string> = { "Content-Type": "application/json" };
-	if (gwToken) headers.Authorization = `Bearer ${gwToken}`;
-	const resp = await fetch("http://127.0.0.1:8787/v1/messages", {
-		method: "POST",
-		headers,
-		body: JSON.stringify({
-			text: `[Ray-Ban Gözlük Sesli Komutu — sonucu kulaklığa okunacağı için 1-2 kısa cümlede, emojisiz ve markdown'sız Türkçe özetle]: ${instruction}`,
-			conversation_id: "glasses-live-mac",
-			request_id: randomUUID(),
-			profile: "m",
-		}),
-		signal: AbortSignal.timeout(70_000),
-	});
-	const data = (await resp.json().catch(() => ({}))) as {
-		ok?: boolean;
-		result?: string;
-		error?: string;
-	};
-	if (!resp.ok || !data.ok || !data.result) {
-		throw new Error(data.error || `Nakata Gateway HTTP ${resp.status}`);
+	const agentPrompt =
+		`Sen Atakan'ın Ray-Ban gözlüğünden konuşan Mac mini operatörü Nakata'sın. ` +
+		`Aşağıdaki görevi Mac mini üzerinde doğrudan icra et (gerekirse bash, osascript, cua-driver, WhatsApp, iPhone Mirroring, tarayıcı veya dosya araçlarını kullan). ` +
+		`Sonucu doğrudan kulaklığa sesli okunacağı için 1-2 kısa cümlede, emojisiz, yıldızsız/markdown'sız, doğal Türkçe olarak yaz:\n\nGörev: ${instruction}`;
+
+	try {
+		return await new Promise<string>((resolve, reject) => {
+			const child = spawn(
+				AGY_BIN,
+				[
+					"--disable-slash-commands",
+					"--dangerously-skip-permissions",
+					"--model",
+					"gemini-4-neon-low",
+					"-p",
+					agentPrompt,
+				],
+				{
+					cwd: homedir(),
+					env: { ...process.env, AGY_AUTO_COMPACT: "0" },
+					stdio: ["ignore", "pipe", "pipe"],
+				},
+			);
+			let stdout = "";
+			let stderr = "";
+			const timer = setTimeout(() => {
+				child.kill("SIGTERM");
+				reject(new Error("Mac OAuth agent timed out after 55s"));
+			}, 55_000);
+			child.stdout.setEncoding("utf8");
+			child.stdout.on("data", (c: string) => {
+				stdout += c;
+			});
+			child.stderr.setEncoding("utf8");
+			child.stderr.on("data", (c: string) => {
+				stderr += c;
+			});
+			child.on("error", (e) => {
+				clearTimeout(timer);
+				reject(e);
+			});
+			child.on("close", (code) => {
+				clearTimeout(timer);
+				const cleaned = stdout.trim();
+				if (code !== 0 && !cleaned) {
+					reject(new Error(stderr.trim() || `agy exited ${code}`));
+					return;
+				}
+				resolve(cleaned || "Görev tamamlandı.");
+			});
+		});
+	} catch (agyErr) {
+		// Secondary fallback to local nakata-gateway (:8787)
+		const gwToken = readNakataGatewayToken();
+		const headers: Record<string, string> = { "Content-Type": "application/json" };
+		if (gwToken) headers.Authorization = `Bearer ${gwToken}`;
+		const resp = await fetch("http://127.0.0.1:8787/v1/messages", {
+			method: "POST",
+			headers,
+			body: JSON.stringify({
+				text: `[Ray-Ban Gözlük Sesli Komutu — 1-2 kısa cümlede emojisiz Türkçe özetle]: ${instruction}`,
+				conversation_id: "glasses-live-mac",
+				request_id: randomUUID(),
+				profile: "m",
+			}),
+			signal: AbortSignal.timeout(45_000),
+		});
+		const data = (await resp.json().catch(() => ({}))) as {
+			ok?: boolean;
+			result?: string;
+			error?: string;
+		};
+		if (!resp.ok || !data.ok || !data.result) {
+			throw agyErr;
+		}
+		return data.result.trim();
 	}
-	return data.result.trim();
+}
+
+interface MediaStreamEntry {
+	upstreamURL: string;
+	title: string;
+	createdAt: number;
+}
+
+const YTDLP_BIN = existsSync("/Library/Frameworks/Python.framework/Versions/3.12/bin/yt-dlp")
+	? "/Library/Frameworks/Python.framework/Versions/3.12/bin/yt-dlp"
+	: "yt-dlp";
+
+const mediaStreams = new Map<string, MediaStreamEntry>();
+
+function pruneMediaStreams(): void {
+	const cutoff = Date.now() - 2 * 60 * 60 * 1000;
+	for (const [k, v] of mediaStreams) {
+		if (v.createdAt < cutoff) mediaStreams.delete(k);
+	}
+}
+
+function resolveYouTubeAudio(query: string): Promise<{ id: string; title: string }> {
+	pruneMediaStreams();
+	return new Promise((resolve, reject) => {
+		const target = /^https?:\/\//i.test(query) ? query : `ytsearch1:${query}`;
+		const child = spawn(
+			YTDLP_BIN,
+			[
+				"--no-playlist",
+				"--no-warnings",
+				"-f",
+				"bestaudio[ext=m4a]/bestaudio",
+				"--print",
+				"%(title)s",
+				"--get-url",
+				target,
+			],
+			{ stdio: ["ignore", "pipe", "pipe"] },
+		);
+		let out = "";
+		let err = "";
+		const timer = setTimeout(() => {
+			child.kill("SIGTERM");
+			reject(new Error("YouTube arama zaman aşımına uğradı"));
+		}, 18_000);
+		child.stdout.setEncoding("utf8");
+		child.stdout.on("data", (c: string) => {
+			out += c;
+		});
+		child.stderr.setEncoding("utf8");
+		child.stderr.on("data", (c: string) => {
+			err += c;
+		});
+		child.on("error", (e) => {
+			clearTimeout(timer);
+			reject(e);
+		});
+		child.on("close", (code) => {
+			clearTimeout(timer);
+			const lines = out
+				.split("\n")
+				.map((l) => l.trim())
+				.filter(Boolean);
+			const urlLine = lines.find((l) => l.startsWith("http"));
+			const titleLine = lines.find((l) => !l.startsWith("http")) ?? query;
+			if (code !== 0 || !urlLine) {
+				reject(new Error(err.trim() || "YouTube ses akışı bulunamadı"));
+				return;
+			}
+			const id = randomUUID();
+			mediaStreams.set(id, {
+				upstreamURL: urlLine,
+				title: titleLine,
+				createdAt: Date.now(),
+			});
+			resolve({ id, title: titleLine });
+		});
+	});
 }
 
 export function isPrivateOrTailscaleIP(rawAddr?: string | null): boolean {
@@ -351,6 +494,7 @@ if (import.meta.main) {
 	Bun.serve({
 		hostname: HOST,
 		port: PORT,
+		idleTimeout: 120,
 		maxRequestBodySize: 25 * 1024 * 1024,
 		async fetch(req: Request, server): Promise<Response> {
 			const url = new URL(req.url);
@@ -403,6 +547,54 @@ if (import.meta.main) {
 					const message = err instanceof Error ? err.message : String(err);
 					return jsonResponse({ error: { message } }, 502);
 				}
+			}
+			if (req.method === "GET" && url.pathname === "/v1/media/youtube") {
+				const clientIP = server.requestIP(req)?.address ?? "";
+				if (!isPrivateOrTailscaleIP(clientIP)) {
+					return jsonResponse({ error: { message: "Forbidden outside LAN/Tailscale" } }, 403);
+				}
+				const q = (url.searchParams.get("q") ?? "").trim();
+				if (!q) return jsonResponse({ error: { message: "Missing query parameter q" } }, 400);
+				try {
+					const resolved = await resolveYouTubeAudio(q);
+					return jsonResponse({
+						ok: true,
+						id: resolved.id,
+						title: resolved.title,
+						streamPath: `/v1/media/stream/${resolved.id}.m4a`,
+					});
+				} catch (err) {
+					const message = err instanceof Error ? err.message : String(err);
+					return jsonResponse({ error: { message } }, 502);
+				}
+			}
+			if (req.method === "GET" && url.pathname.startsWith("/v1/media/stream/")) {
+				const clientIP = server.requestIP(req)?.address ?? "";
+				if (!isPrivateOrTailscaleIP(clientIP)) {
+					return jsonResponse({ error: { message: "Forbidden outside LAN/Tailscale" } }, 403);
+				}
+				const rawId = url.pathname.slice("/v1/media/stream/".length).replace(/\.m4a$/i, "");
+				const entry = mediaStreams.get(rawId);
+				if (!entry) {
+					return jsonResponse({ error: { message: "Stream expired or not found" } }, 404);
+				}
+				const upstreamHeaders: Record<string, string> = {};
+				const range = req.headers.get("range");
+				if (range) upstreamHeaders.Range = range;
+				const upstream = await fetch(entry.upstreamURL, { headers: upstreamHeaders });
+				const respHeaders = new Headers({
+					"content-type": upstream.headers.get("content-type") ?? "audio/mp4",
+					"accept-ranges": "bytes",
+					"access-control-allow-origin": "*",
+				});
+				const cl = upstream.headers.get("content-length");
+				if (cl) respHeaders.set("content-length", cl);
+				const cr = upstream.headers.get("content-range");
+				if (cr) respHeaders.set("content-range", cr);
+				return new Response(upstream.body, {
+					status: upstream.status,
+					headers: respHeaders,
+				});
 			}
 			if (req.method === "GET" && url.pathname === "/v1/models") {
 				return jsonResponse({
