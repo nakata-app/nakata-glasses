@@ -88,6 +88,10 @@
         <string>bluetooth-central</string>
         <string>bluetooth-peripheral</string>
     </array>
+    <key>BGTaskSchedulerPermittedIdentifiers</key>
+    <array>
+        <string>$(PRODUCT_BUNDLE_IDENTIFIER).processing</string>
+    </array>
 
     <!-- Privacy - Usage Descriptions -->
 
